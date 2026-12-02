@@ -50,6 +50,11 @@ const P: Record<string, string> = {
   keyboard: 'M3 6h18v12H3zM7 10h.01M10 10h.01M13 10h.01M16 10h.01M7 14h10',
   sparkles: 'M12 3l1.8 4.8L18.5 9.5l-4.7 1.7L12 16l-1.8-4.8L5.5 9.5l4.7-1.7zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z',
   examples: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z',
+  lock: 'M6 11h12v9H6zM8 11V8a4 4 0 018 0v3',
+  unlock: 'M6 11h12v9H6zM8 11V8a4 4 0 017.5-1.9',
+  folder: 'M3 6h6l2 2h10v11H3z',
+  share: 'M18 5a3 3 0 11-2.8 4M6 12a3 3 0 110 .01M18 19a3 3 0 11-2.8-4M8.6 10.7l6.8-3.4M8.6 13.3l6.8 3.4',
+  code: 'M8 9l-4 3 4 3M16 9l4 3-4 3M14 6l-4 12',
 };
 
 export type IconName = keyof typeof P;

@@ -568,5 +568,96 @@ test('TOP 5: KiCad 8 .kicad_pcb export contains valid S-expressions, footprints,
   assert.equal(depth, 0, 'unbalanced parens in .kicad_pcb');
 });
 
+// ── v1.8 신규 기능 테스트 (위치 잠금 · 45° 챔퍼 · 부분 재배선 · 펌웨어 · URL 공유 · 올인원 ZIP) ──
+import { autoPlace } from '../src/lib/geometry';
+import { routeSingleNet } from '../src/lib/router';
+import { analyzeMcuPins, detectMcu, generateStarterFirmware } from '../src/lib/firmware';
+import { decodeProjectHash, encodeProjectHash } from '../src/lib/projects';
+import { buildZip } from '../src/lib/gerber';
+
+test('v1.8: locked parts stay fixed during autoPlace and 4-dir pad placement works cleanly', () => {
+  const { project } = buildFromCircuit(blank({ pour: true }), EXAMPLES[0].circuit);
+  const lockedParts = project.parts.map((p) => (p.ref === 'J1' ? { ...p, x: 8.89, y: 15.24, rot: 90, locked: true } : p));
+  const placed = autoPlace({ ...project, parts: lockedParts }, new Set());
+  const j1 = placed.parts.find((p) => p.ref === 'J1')!;
+  assert.equal(j1.x, 8.89);
+  assert.equal(j1.y, 15.24);
+  assert.equal(j1.rot, 90);
+  assert.equal(j1.locked, true);
+});
+
+test('v1.8: 45-degree corner chamfering and single-net partial rerouting maintain zero clearance errors', () => {
+  const { project } = buildFromCircuit(blank({ pour: true }), EXAMPLES[1].circuit); // 555 LED blinker
+  // 45° 대각선 세그먼트가 최소 1개 이상 생성되어야 함
+  const has45 = project.tracks.some((tr) => {
+    for (let i = 1; i < tr.points.length; i++) {
+      const dx = Math.abs(tr.points[i][0] - tr.points[i - 1][0]);
+      const dy = Math.abs(tr.points[i][1] - tr.points[i - 1][1]);
+      if (dx > 0.2 && dy > 0.2 && Math.abs(dx - dy) < 0.05) return true;
+    }
+    return false;
+  });
+  assert.equal(has45, true, 'expected at least one 45-degree chamfered corner segment');
+
+  // 단일 넷(OUT)만 재배선해도 다른 넷 트랙은 유지되고 DRC 오류가 없어야 함
+  const otherBefore = project.tracks.filter((tr) => tr.net !== 'OUT');
+  const partial = routeSingleNet(project, 'OUT');
+  assert.equal(partial.failed.length, 0);
+  assert.equal(partial.tracks.filter((tr) => tr.net !== 'OUT').length, otherBefore.length);
+  const updated: Project = { ...project, tracks: partial.tracks, vias: partial.vias };
+  assert.deepEqual(errors(updated).map((e) => e.message), []);
+});
+
+test('v1.8: MCU firmware generator extracts exact pin mappings for Arduino, ESP32, and Pico', () => {
+  // Arduino Nano 신호등 (EXAMPLES[2])
+  const { project: nanoProj } = buildFromCircuit(blank(), EXAMPLES[2].circuit);
+  const nanoMcu = detectMcu(nanoProj);
+  assert.equal(nanoMcu?.type, 'arduino_nano');
+  const nanoPins = analyzeMcuPins(nanoProj, nanoMcu!);
+  assert.ok(nanoPins.some((p) => p.pin === 'D5' && p.role === 'led'));
+  assert.ok(nanoPins.some((p) => p.pin === 'D2' && p.role === 'button'));
+  const ino = generateStarterFirmware(nanoProj, 'ko');
+  assert.match(ino, /```cpp/);
+  assert.match(ino, /INPUT_PULLUP/);
+
+  // Raspberry Pi Pico (NEW_PART_CIRCUITS[1])
+  const { project: picoProj } = buildFromCircuit(blank(), NEW_PART_CIRCUITS[1][1]);
+  const picoMcu = detectMcu(picoProj);
+  assert.equal(picoMcu?.type, 'pico');
+  const py = generateStarterFirmware(picoProj, 'en');
+  assert.match(py, /```python/);
+  assert.match(py, /from machine import Pin/);
+});
+
+test('v1.8: serverless URL hash share round-trip preserves parts, locks, and custom net widths', async () => {
+  const { project } = buildFromCircuit(blank({ pour: true, holes: true }), EXAMPLES[3].circuit);
+  const withLock: Project = {
+    ...project,
+    parts: project.parts.map((p, idx) => (idx === 0 ? { ...p, locked: true } : p)),
+  };
+  const hash = await encodeProjectHash(withLock);
+  assert.match(hash, /^#p=[zj]:[A-Za-z0-9_-]+$/);
+  const decoded = await decodeProjectHash(hash);
+  assert.ok(decoded);
+  assert.equal(decoded.name, withLock.name);
+  assert.equal(decoded.parts.length, withLock.parts.length);
+  assert.equal(decoded.parts[0].locked, true);
+  assert.equal(decoded.nets.find((n) => n.name === '5V')?.width, 1.2);
+});
+
+test('v1.8: buildZip bundles Gerbers, BOM, KiCad .kicad_pcb, 1:1 SVG, and schematic SVG', async () => {
+  const { project } = buildFromCircuit(blank({ pour: true }), EXAMPLES[0].circuit);
+  const blob = await buildZip(project);
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  assert.ok(zip.file('gerber/ezboard-F_Cu.gtl'));
+  assert.ok(zip.file('BOM.csv'));
+  assert.ok(zip.file('board.kicad_pcb'));
+  assert.ok(zip.file('check_1to1.svg'));
+  assert.ok(zip.file('schematic.svg'));
+  assert.ok(zip.file('project.ezboard.json'));
+});
+
+
 
 

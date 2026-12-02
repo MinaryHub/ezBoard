@@ -33,7 +33,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   const realSide = useStore((s) => s.realSide);
   const show = useStore((s) => s.showLayer);
   const lastRoute = useStore((s) => s.lastRoute);
-  const { select, setHighlightNet, movePart, nudgePart, rotatePart, duplicatePart, deletePart, toggleRealSide, undo, redo, connectSchPins, disconnectSchPin } = useStore.getState();
+  const { select, setHighlightNet, movePart, nudgePart, rotatePart, toggleLockPart, duplicatePart, deletePart, toggleRealSide, undo, redo, connectSchPins, disconnectSchPin } = useStore.getState();
 
   const svgRef = useRef<SVGSVGElement>(null);
   const tr = useT();
@@ -367,18 +367,19 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
             onPointerDown={(e) => {
               e.stopPropagation();
               if (e.button !== 0) return;
+              select(part.ref);
+              if (part.locked) return;
               e.currentTarget.setPointerCapture?.(e.pointerId);
               const p = toBoard(e);
-              select(part.ref);
               setDrag({ kind: 'part', ref: part.ref, dx: p.x - part.x, dy: p.y - part.y, x: part.x, y: part.y });
             }}
-            onDoubleClick={(e) => { e.stopPropagation(); rotatePart(part.ref); }}
+            onDoubleClick={(e) => { e.stopPropagation(); if (!part.locked) rotatePart(part.ref); }}
           >
             <rect x={box.x1} y={box.y1} width={box.x2 - box.x1} height={box.y2 - box.y1}
               fill={isSel ? 'rgba(255,158,41,0.10)' : hasErr ? 'rgba(230,115,127,0.14)' : 'transparent'}
-              stroke={isSel ? '#ff9e29' : hasErr ? '#e6737f' : 'none'}
+              stroke={isSel ? '#ff9e29' : hasErr ? '#e6737f' : !real && part.locked ? '#38bdf8' : 'none'}
               strokeWidth={hasErr ? 0.28 : 0.2}
-              strokeDasharray={isSel || hasErr ? '0.6 0.4' : undefined} />
+              strokeDasharray={isSel || hasErr ? '0.6 0.4' : !real && part.locked ? '0.35 0.35' : undefined} />
             {show.silk && !realBack && silk.map((s, i) => (
               s.kind === 'line'
                 ? <line key={i} x1={s.x1} y1={s.y1} x2={s.x2} y2={s.y2} stroke={colors.silk} strokeWidth={0.15} strokeLinecap="round" />
@@ -469,6 +470,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       onFit={fit}
       selectedPart={selectedPart}
       onRotate={selectedPart ? () => rotatePart(selectedPart.ref) : undefined}
+      onToggleLock={selectedPart ? () => toggleLockPart(selectedPart.ref) : undefined}
       onDuplicate={selectedPart ? () => duplicatePart(selectedPart.ref) : undefined}
       onDelete={selectedPart ? () => deletePart(selectedPart.ref) : undefined}
       realBack={realBack}

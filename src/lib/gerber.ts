@@ -359,12 +359,19 @@ export function buildBom(project: Project): string {
 }
 
 export async function buildZip(project: Project): Promise<Blob> {
-  const { default: JSZip } = await import('jszip');
+  const [{ default: JSZip }, { exportKicadPcb }, { renderSchematicSvg, renderTrueScaleSvg }] = await Promise.all([
+    import('jszip'),
+    import('./kicad'),
+    import('./renderSvg'),
+  ]);
   const zip = new JSZip();
   const gerbers = buildGerbers(project);
   const folder = zip.folder('gerber')!;
   for (const [name, content] of Object.entries(gerbers)) folder.file(name, content);
   zip.file('BOM.csv', buildBom(project));
+  zip.file('board.kicad_pcb', exportKicadPcb(project));
+  zip.file('check_1to1.svg', renderTrueScaleSvg(project));
+  zip.file('schematic.svg', renderSchematicSvg(project));
   zip.file('project.ezboard.json', JSON.stringify(project, null, 2));
   const { width: bw, height: bh } = project.board;
   zip.file('README.txt', [
@@ -373,12 +380,12 @@ export async function buildZip(project: Project): Promise<Blob> {
     '[한국어]',
     '1. gerber 폴더를 압축(zip)해서 JLCPCB / PCBWay 등 PCB 제작 사이트에 업로드하세요.',
     `2. 보드 크기: ${bw} x ${bh} mm, 2층, 두께 1.6mm 권장`,
-    '3. BOM.csv 는 필요한 부품 목록입니다. 부품을 구매할 때 참고하세요.',
+    '3. BOM.csv 는 필요한 부품 목록, check_1to1.svg 는 1:1 실寸 종이 검증용, board.kicad_pcb 는 KiCad 8용 보드 파일입니다.',
     '',
     '[English]',
     '1. Zip the gerber folder and upload it to a PCB maker such as JLCPCB or PCBWay.',
     `2. Board size: ${bw} x ${bh} mm, 2 layers, 1.6 mm thickness recommended`,
-    '3. BOM.csv lists the parts you need to buy.',
+    '3. BOM.csv lists parts to buy, check_1to1.svg is for 1:1 paper fit check, and board.kicad_pcb opens in KiCad 8.',
     '',
   ].join('\n'));
   return zip.generateAsync({ type: 'blob' });

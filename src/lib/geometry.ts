@@ -1,5 +1,5 @@
 import type { Net, Part, Project } from '../types';
-import { partBox, resolvePin, type PlacedPad } from './library';
+import { getDef, partBox, placedPads, resolvePin, rotatePoint, type PlacedPad } from './library';
 import { hitsHole, mountingHoles } from './features';
 
 export const GRID = 1.27;
@@ -34,21 +34,53 @@ export function netConnections(parts: Part[], net: Net): [PlacedPad, PlacedPad][
   return out;
 }
 
-/** 부품을 그리드 위에 겹치지 않게 배치. 이미 위치가 있는 부품은 유지 */
+/** 부품을 그리드 위에 겹치지 않게 배치. keep 집합 또는 locked=true인 부품은 유지 */
 export function autoPlace(project: Project, keep: Set<string>): Project {
   const { board } = project;
   const margin = 3;
-  const placed: Part[] = project.parts.filter((p) => keep.has(p.ref));
+  const isKept = (p: Part) => keep.has(p.ref) || !!p.locked;
+  const placed: Part[] = project.parts.filter(isKept);
   const placedBoxes = placed.map(partBox);
-  const toPlace = project.parts.filter((p) => !keep.has(p.ref));
+  const toPlace = project.parts.filter((p) => !isKept(p));
 
-  // 대소문자 구분 없이 부품 간 연결 인접 목록 사전 계산
+  // 부품별 핀 -> 소속 넷 목록 (패드 좌표 기반 배선 길이 계산용)
+  const padNetsByPart = new Map<string, Map<number, string[]>>();
   const adj = new Map<string, Set<string>>();
-  for (const p of project.parts) adj.set(p.ref.toLowerCase(), new Set());
+  for (const p of project.parts) {
+    adj.set(p.ref.toLowerCase(), new Set());
+    padNetsByPart.set(p.ref, new Map());
+  }
   for (const net of project.nets) {
     const refs = [...new Set(net.pins.map((x) => x.slice(0, x.lastIndexOf('.')).trim().toLowerCase()).filter((r) => adj.has(r)))];
     for (const r of refs) for (const q of refs) if (r !== q) adj.get(r)!.add(q);
+    for (const pin of net.pins) {
+      for (const pad of resolvePin(project.parts, pin)) {
+        const m = padNetsByPart.get(pad.ref);
+        if (!m) continue;
+        const arr = m.get(pad.num) ?? [];
+        if (!arr.includes(net.name)) arr.push(net.name);
+        m.set(pad.num, arr);
+      }
+    }
   }
+
+  // 이미 배치된 패드들의 넷별 좌표 목록
+  const placedNetPads = new Map<string, [number, number][]>();
+  const registerPlacedPads = (part: Part) => {
+    const m = padNetsByPart.get(part.ref);
+    if (!m) return;
+    for (const pad of placedPads(part)) {
+      const nets = m.get(pad.num);
+      if (!nets) continue;
+      for (const n of nets) {
+        let arr = placedNetPads.get(n);
+        if (!arr) { arr = []; placedNetPads.set(n, arr); }
+        arr.push([pad.ax, pad.ay]);
+      }
+    }
+  };
+  for (const p of placed) registerPlacedPads(p);
+
   const areaOf = new Map(toPlace.map((p) => { const b = partBox(p); return [p.ref, (b.x2 - b.x1) * (b.y2 - b.y1)]; }));
   toPlace.sort((a, b) => (areaOf.get(b.ref)! - areaOf.get(a.ref)!) || ((adj.get(b.ref.toLowerCase())?.size ?? 0) - (adj.get(a.ref.toLowerCase())?.size ?? 0)));
 
@@ -65,33 +97,77 @@ export function autoPlace(project: Project, keep: Set<string>): Project {
 
   let overflowY = margin;
   for (const part of toPlace) {
-    const neighRefs = adj.get(part.ref.toLowerCase());
-    const neighbors = neighRefs ? placed.filter((q) => neighRefs.has(q.ref.toLowerCase())) : [];
+    const def = getDef(part.type);
+    const fp = def?.footprint;
     const baseBox = partBox({ ...part, x: 0, y: 0, rot: 0 });
     const hw0 = (baseBox.x2 - baseBox.x1) / 2, hh0 = (baseBox.y2 - baseBox.y1) / 2;
+    const partPadMap = padNetsByPart.get(part.ref);
+
+    // 이 부품의 각 패드와 이미 배치된 다른 부품 패드 사이의 연결 링크 사전 추출
+    const activePads: { x: number; y: number; targets: [number, number][] }[] = [];
+    if (fp && partPadMap) {
+      for (const pad of fp.pads) {
+        const nets = partPadMap.get(pad.num);
+        if (!nets) continue;
+        const targets: [number, number][] = [];
+        for (const n of nets) {
+          const pts = placedNetPads.get(n);
+          if (pts) for (const pt of pts) targets.push(pt);
+        }
+        if (targets.length) activePads.push({ x: pad.x, y: pad.y, targets });
+      }
+    }
+
+    // 안테나 금지 구역(예: ESP32)이 있으면 회전별 중심 오프셋을 계산해 보드 가장자리 쪽을 선호
+    const ko = fp?.keepout?.[0];
+    const koCx = ko ? (ko.x1 + ko.x2) / 2 : 0;
+    const koCy = ko ? (ko.y1 + ko.y2) / 2 : 0;
+    // 비대칭·다핀 부품과 무선 모듈은 4방향(0/90/180/270) 탐색, 무극성 대칭 소자는 0/90 탐색
+    const rots = activePads.length > 0 || ko ? [0, 90, 180, 270] : [0, 90];
 
     let best: Part | null = null;
     let bestCost = Infinity;
-    for (const rot of [0, 90]) {
-      const hw = rot === 90 ? hh0 : hw0;
-      const hh = rot === 90 ? hw0 : hh0;
+    for (const rot of rots) {
+      const swap = rot === 90 || rot === 270;
+      const hw = swap ? hh0 : hw0;
+      const hh = swap ? hw0 : hh0;
       const yMin = Math.max(margin, Math.ceil((margin + hh) / GRID) * GRID);
       const yMax = board.height - margin - hh;
       const xMin = Math.max(margin, Math.ceil((margin + hw) / GRID) * GRID);
       const xMax = board.width - margin - hw;
+      const rotPads = activePads.map((ap) => {
+        const [rx, ry] = rotatePoint(ap.x, ap.y, rot);
+        return { rx, ry, targets: ap.targets };
+      });
+      const [rkx, rky] = ko ? rotatePoint(koCx, koCy, rot) : [0, 0];
+      const rotPen = rot === 0 ? 0 : rot === 90 ? 0.35 : 0.5;
+
       for (let y = yMin; y <= yMax; y += GRID * 2) {
         const sy = snap(y);
         for (let x = xMin; x <= xMax; x += GRID * 2) {
           const sx = snap(x);
           const b = { x1: sx - hw, y1: sy - hh, x2: sx + hw, y2: sy + hh };
           if (overlaps(b)) continue;
-          let c = 0;
-          if (neighbors.length) {
-            for (let k = 0; k < neighbors.length; k++) c += Math.hypot(neighbors[k].x - sx, neighbors[k].y - sy);
+          let c = rotPen;
+          if (rotPads.length) {
+            for (let k = 0; k < rotPads.length; k++) {
+              const rp = rotPads[k];
+              const px = sx + rp.rx, py = sy + rp.ry;
+              let minD = Infinity;
+              for (let t = 0; t < rp.targets.length; t++) {
+                const d = Math.hypot(rp.targets[t][0] - px, rp.targets[t][1] - py);
+                if (d < minD) minD = d;
+              }
+              c += minD;
+            }
           } else {
-            c = Math.hypot(sx - board.width / 2, sy - board.height / 2) * 0.1;
+            c += Math.hypot(sx - board.width / 2, sy - board.height / 2) * 0.1;
           }
-          c += rot ? 0.5 : 0;
+          if (ko) {
+            const ax = sx + rkx, ay = sy + rky;
+            const edgeDist = Math.min(ax, board.width - ax, ay, board.height - ay);
+            c += edgeDist * 0.45;
+          }
           if (c < bestCost) { bestCost = c; best = { ...part, x: sx, y: sy, rot }; }
         }
       }
@@ -101,6 +177,7 @@ export function autoPlace(project: Project, keep: Set<string>): Project {
     if (!best) overflowY += hh0 * 2 + 3;
     placed.push(chosen);
     placedBoxes.push(partBox(chosen));
+    registerPlacedPads(chosen);
   }
   const order = new Map(project.parts.map((p, i) => [p.ref, i]));
   placed.sort((a, b) => order.get(a.ref)! - order.get(b.ref)!);

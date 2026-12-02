@@ -10,6 +10,8 @@ export interface Part {
   y: number;
   rot: number;        // 0 | 90 | 180 | 270
   note?: string;      // AI가 남긴 설명
+  /** 위치 잠금: 드래그·자동 배치 시 현재 위치와 회전을 유지 */
+  locked?: boolean;
 }
 
 export interface Net {

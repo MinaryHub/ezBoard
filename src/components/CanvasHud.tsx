@@ -10,6 +10,7 @@ interface Props {
   onFit: () => void;
   selectedPart?: Part;
   onRotate?: () => void;
+  onToggleLock?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
   /** 실물 보기 뒷면일 때 배지 안내 */
@@ -24,6 +25,7 @@ export default function CanvasHud({
   onFit,
   selectedPart,
   onRotate,
+  onToggleLock,
   onDuplicate,
   onDelete,
   realBack,
@@ -43,7 +45,20 @@ export default function CanvasHud({
             <b>{selectedPart.ref}</b>
             {selectedPart.value && <em>{selectedPart.value}</em>}
           </span>
-          {onRotate && (
+          {onToggleLock && (
+            <button
+              type="button"
+              className={`ghost small ${selectedPart.locked ? 'engaged' : ''}`}
+              onClick={onToggleLock}
+              data-tip={t('tip.lock')}
+              aria-label={selectedPart.locked ? t('part.unlock') : t('part.lock')}
+              aria-pressed={!!selectedPart.locked}
+            >
+              <Icon name={selectedPart.locked ? 'lock' : 'unlock'} size={14} />
+              <span>{selectedPart.locked ? t('part.unlock') : t('part.lock')}</span>
+            </button>
+          )}
+          {onRotate && !selectedPart.locked && (
             <button type="button" className="ghost small" onClick={onRotate} data-tip={t('tip.rotate')} aria-label={t('tip.rotate')}>
               <Icon name="rotate" size={14} /><span>{t('sb.rotate')}</span>
             </button>

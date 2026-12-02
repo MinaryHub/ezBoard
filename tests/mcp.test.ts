@@ -81,9 +81,10 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
       capabilities: {},
       clientInfo: { name: 'test-client', version: '1.0' },
     });
-    const initRes = init.result as { protocolVersion: string; serverInfo: { name: string } };
+    const initRes = init.result as { protocolVersion: string; capabilities: Record<string, unknown>; serverInfo: { name: string } };
     assert.equal(initRes.protocolVersion, '2024-11-05');
     assert.equal(initRes.serverInfo.name, 'ezboard-mcp');
+    assert.ok(initRes.capabilities.prompts);
     client.notify('notifications/initialized');
 
     // 2. tools/list
@@ -94,13 +95,16 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
       'ezboard_build_circuit',
       'ezboard_export_gerber',
       'ezboard_export_kicad',
+      'ezboard_generate_firmware',
       'ezboard_list_parts',
+      'ezboard_patch_project',
+      'ezboard_render_png',
       'ezboard_render_svg',
       'ezboard_reroute',
       'ezboard_run_drc',
     ]);
 
-    // 3. resources/list + resources/read
+    // 3. resources/list + resources/read + prompts/list + prompts/get
     const rList = await client.request('resources/list');
     const resources = (rList.result as { resources: { uri: string }[] }).resources;
     assert.equal(resources.length, 2);
@@ -108,6 +112,13 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
     const summaryText = (summaryRes.result as { contents: { text: string }[] }).contents[0].text;
     assert.ok(summaryText.includes('esp32_devkit'));
     assert.ok(summaryText.includes('dc_jack'));
+
+    const pList = await client.request('prompts/list');
+    const prompts = (pList.result as { prompts: { name: string }[] }).prompts;
+    assert.deepEqual(prompts.map((p) => p.name).sort(), ['design_tht_pcb', 'review_and_fix_pcb']);
+    const pGet = await client.request('prompts/get', { name: 'design_tht_pcb', arguments: { requirement: 'ESP32 LED blinker' } });
+    const pMsgs = (pGet.result as { messages: { content: { text: string } }[] }).messages;
+    assert.ok(pMsgs[0].content.text.includes('ESP32 LED blinker'));
 
     // 4. ezboard_list_parts
     const partsRes = await client.callTool<{ count: number; totalLibrarySize: number; parts: { type: string }[] }>(
@@ -117,24 +128,24 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
     assert.ok(partsRes.data.totalLibrarySize >= 52);
     assert.equal(partsRes.data.count, 3);
 
-    // 5. ezboard_build_circuit (with custom net width & file output)
-    const projPath = join(dir, 'led.ezboard.json');
+    // 5. ezboard_build_circuit (with MCU + custom net width + file output)
+    const projPath = join(dir, 'nano.ezboard.json');
     const built = await client.callTool<{
       savedPath: string;
       route: { failedCount: number; tracks: number };
       drc: { ok: boolean; errors: number };
-      project: Record<string, unknown>;
+      project: { parts: { ref: string; x: number; y: number; locked?: boolean }[] };
     }>('ezboard_build_circuit', {
-      name: 'MCP Test LED',
+      name: 'MCP Nano LED',
       parts: [
-        { ref: 'J1', type: 'jst_xh2', value: '5V IN' },
+        { ref: 'A1', type: 'arduino_nano', value: 'Nano' },
         { ref: 'R1', type: 'resistor', value: '330Ω' },
         { ref: 'LED1', type: 'led', value: '초록' },
       ],
       nets: [
-        { name: '5V', pins: ['J1.1', 'R1.1'], width: 1.2 },
+        { name: 'D5', pins: ['A1.D5', 'R1.1'] },
         { name: 'LED_A', pins: ['R1.2', 'LED1.A'] },
-        { name: 'GND', pins: ['J1.2', 'LED1.K'], width: 1.2 },
+        { name: 'GND', pins: ['A1.GND', 'LED1.K'], width: 1.2 },
       ],
       pour: true,
       holes: true,
@@ -145,21 +156,50 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
     assert.equal(built.data.drc.ok, true);
     assert.ok(existsSync(projPath));
 
-    // 6. ezboard_run_drc (from saved projectPath)
+    // 6. ezboard_patch_project (lock A1, change R1 value, add SW1 button)
+    const a1Orig = built.data.project.parts.find((p) => p.ref === 'A1')!;
+    const patched = await client.callTool<{
+      diff: { addedParts: string[]; updatedParts: string[]; updatedNets: string[] };
+      route: { failedCount: number };
+      drc: { ok: boolean };
+      project: { parts: { ref: string; x: number; y: number; locked?: boolean; value: string }[] };
+    }>('ezboard_patch_project', {
+      projectPath: projPath,
+      upsertParts: [
+        { ref: 'A1', locked: true },
+        { ref: 'R1', value: '220Ω' },
+        { ref: 'SW1', type: 'button', value: '6mm' },
+      ],
+      upsertNets: [
+        { name: 'BTN', pins: ['A1.D2', 'SW1.1'] },
+        { name: 'GND', pins: ['A1.GND', 'LED1.K', 'SW1.2'], width: 1.2 },
+      ],
+      outputPath: projPath,
+    });
+    assert.equal(patched.isError, undefined);
+    assert.deepEqual(patched.data.diff.addedParts, ['SW1']);
+    assert.equal(patched.data.route.failedCount, 0);
+    assert.equal(patched.data.drc.ok, true);
+    const a1After = patched.data.project.parts.find((p) => p.ref === 'A1')!;
+    assert.equal(a1After.x, a1Orig.x);
+    assert.equal(a1After.y, a1Orig.y);
+    assert.equal(a1After.locked, true);
+
+    // 7. ezboard_run_drc (from saved projectPath)
     const drc = await client.callTool<{ ok: boolean; errorCount: number }>('ezboard_run_drc', { projectPath: projPath });
     assert.equal(drc.data.ok, true);
     assert.equal(drc.data.errorCount, 0);
 
-    // 7. ezboard_reroute
-    const rerouted = await client.callTool<{ route: { failedCount: number } }>('ezboard_reroute', {
+    // 8. ezboard_reroute (single-net reroute)
+    const rerouted = await client.callTool<{ netName: string; route: { failedCount: number } }>('ezboard_reroute', {
       projectPath: projPath,
-      board: { width: 55, height: 45 },
-      autoPlace: true,
+      netName: 'BTN',
       outputPath: projPath,
     });
+    assert.equal(rerouted.data.netName, 'BTN');
     assert.equal(rerouted.data.route.failedCount, 0);
 
-    // 8. ezboard_export_gerber (write to outputDir + zip)
+    // 9. ezboard_export_gerber (write to outputDir + zip)
     const gerberDir = join(dir, 'gerbers');
     const gerber = await client.callTool<{ files: string[]; zipPath: string }>('ezboard_export_gerber', {
       projectPath: projPath,
@@ -171,7 +211,7 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
     assert.ok(existsSync(gerber.data.zipPath));
     assert.ok(existsSync(join(gerberDir, 'BOM.csv')));
 
-    // 9. ezboard_export_kicad
+    // 10. ezboard_export_kicad
     const kicadPath = join(dir, 'board.kicad_pcb');
     const kicad = await client.callTool<{ savedPath: string; bytes: number }>('ezboard_export_kicad', {
       projectPath: projPath,
@@ -180,7 +220,7 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
     assert.ok(kicad.data.bytes > 500);
     assert.ok(readFileSync(kicadPath, 'utf8').includes('(kicad_pcb'));
 
-    // 10. ezboard_render_svg (true_scale + schematic)
+    // 11. ezboard_render_svg (true_scale + schematic)
     const svgPath = join(dir, 'check_1to1.svg');
     const svg1to1 = await client.callTool<{ savedPath: string; bytes: number }>('ezboard_render_svg', {
       projectPath: projPath,
@@ -196,7 +236,30 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
     });
     assert.ok(schSvg.data.svg.includes('<svg '));
 
-    // 11. error handling on unknown part
+    // 12. ezboard_render_png (multimodal MCP image content block)
+    const pngPath = join(dir, 'preview.png');
+    const pngRpc = await client.request('tools/call', {
+      name: 'ezboard_render_png',
+      arguments: { projectPath: projPath, kind: 'pcb_real', width: 800, outputPath: pngPath },
+    });
+    const pngContent = (pngRpc.result as { content: { type: string; data?: string; mimeType?: string; text?: string }[] }).content;
+    assert.equal(pngContent[0].type, 'image');
+    assert.equal(pngContent[0].mimeType, 'image/png');
+    const pngBytes = Buffer.from(pngContent[0].data!, 'base64');
+    assert.deepEqual([...pngBytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], 'valid PNG header');
+    assert.ok(existsSync(pngPath));
+
+    // 13. ezboard_generate_firmware
+    const fw = await client.callTool<{ mcu: { type: string }; pins: { pin: string; role: string }[]; markdown: string }>(
+      'ezboard_generate_firmware',
+      { projectPath: projPath, lang: 'en' },
+    );
+    assert.equal(fw.data.mcu.type, 'arduino_nano');
+    assert.ok(fw.data.pins.some((p) => p.pin === 'D5' && p.role === 'led'));
+    assert.ok(fw.data.pins.some((p) => p.pin === 'D2' && p.role === 'button'));
+    assert.match(fw.data.markdown, /```cpp/);
+
+    // 14. error handling on unknown part
     const bad = await client.callTool('ezboard_build_circuit', {
       parts: [{ ref: 'U1', type: 'nonexistent_part_xyz' }],
       nets: [{ name: 'N1', pins: ['U1.1'] }],

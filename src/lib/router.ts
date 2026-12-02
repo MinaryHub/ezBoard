@@ -67,7 +67,11 @@ export class Heap {
   }
 }
 
-function routeOnce(project: Project, order: [string, PlacedPad, PlacedPad][]): RouteResult {
+function routeOnce(
+  project: Project,
+  order: [string, PlacedPad, PlacedPad][],
+  preserve?: { tracks: Track[]; vias: Via[] },
+): RouteResult {
   const { board } = project;
   const W = Math.floor(board.width / PITCH) + 1;
   const H = Math.floor(board.height / PITCH) + 1;
@@ -145,15 +149,46 @@ function routeOnce(project: Project, order: [string, PlacedPad, PlacedPad][]): R
       padHalo(pad, net, CLEARANCE + TRACK_W / 2);
     }
 
+  // 부분 재배선 시 기존 다른 넷의 트랙·비아를 격자에 점유 표시
+  const stampCircle = (layer: number, cx: number, cy: number, r: number, net: number) => {
+    const x0 = Math.max(0, Math.floor((cx - r) / PITCH)), x1 = Math.min(W - 1, Math.ceil((cx + r) / PITCH));
+    const y0 = Math.max(0, Math.floor((cy - r) / PITCH)), y1 = Math.min(H - 1, Math.ceil((cy + r) / PITCH));
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        if (Math.hypot(x * PITCH - cx, y * PITCH - cy) <= r) claim(layer, y * W + x, net);
+      }
+  };
+  if (preserve) {
+    for (const tr of preserve.tracks) {
+      const nId = netIds.get(tr.net) ?? unconnectedId++;
+      const l = tr.layer === 'bottom' ? 1 : 0;
+      const r = tr.width / 2 + TRACK_W / 2 + CLEARANCE;
+      for (let k = 1; k < tr.points.length; k++) {
+        const [x1, y1] = tr.points[k - 1], [x2, y2] = tr.points[k];
+        const steps = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / (PITCH * 0.5)));
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          stampCircle(l, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, r, nId);
+        }
+      }
+    }
+    for (const v of preserve.vias) {
+      const nId = netIds.get(v.net) ?? unconnectedId++;
+      const r = VIA_D / 2 + TRACK_W / 2 + CLEARANCE;
+      stampCircle(0, v.x, v.y, r, nId);
+      stampCircle(1, v.x, v.y, r, nId);
+    }
+  }
+
   const cellOf = (x: number, y: number) => {
     const cx = Math.min(W - 1, Math.max(0, Math.round(x / PITCH)));
     const cy = Math.min(H - 1, Math.max(0, Math.round(y / PITCH)));
     return cy * W + cx;
   };
 
-  const tracks: Track[] = [];
-  const vias: Via[] = [];
-  const viaSeen = new Set<string>();
+  const tracks: Track[] = preserve ? [...preserve.tracks] : [];
+  const vias: Via[] = preserve ? [...preserve.vias] : [];
+  const viaSeen = new Set<string>(vias.map((v) => `${Math.round(v.x / PITCH)},${Math.round(v.y / PITCH)}`));
   const failed: RouteResult['failed'] = [];
   const DX = [1, -1, 0, 0], DY = [0, 0, 1, -1];
   const S = 2 * N * 5;
@@ -257,7 +292,11 @@ function routeOnce(project: Project, order: [string, PlacedPad, PlacedPad][]): R
     let seg: [number, number][] = [[a.ax, a.ay]];
     let segLayer = path[0].l;
     const flush = (layer: number) => {
-      if (seg.length >= 2) tracks.push({ net: netName, layer: (layer ? 'bottom' : 'top') as Layer, width, points: simplify(seg) });
+      if (seg.length >= 2) {
+        const simp = simplify(seg);
+        const mitered = miterCorners(simp, layer, owner, W, H, net, rad);
+        tracks.push({ net: netName, layer: (layer ? 'bottom' : 'top') as Layer, width, points: simplify(mitered) });
+      }
     };
     for (let k = 0; k < path.length; k++) {
       const { l, i } = path[k];
@@ -301,6 +340,65 @@ function routeOnce(project: Project, order: [string, PlacedPad, PlacedPad][]): R
   return { tracks, vias, failed };
 }
 
+/** 90° 직교 모서리를 주변 격자가 비어 있을 때만 안전하게 45° 챔퍼로 다듬는다 */
+function miterCorners(
+  pts: [number, number][],
+  layer: number,
+  owner: Int32Array[],
+  W: number,
+  H: number,
+  net: number,
+  rad: number,
+): [number, number][] {
+  if (pts.length < 3) return pts;
+  const out: [number, number][] = [pts[0]];
+  const eps = 1e-4;
+  const isClear = (gx: number, gy: number) => {
+    const r = rad + 1;
+    for (let dy = -r; dy <= r; dy++) {
+      const ny = gy + dy;
+      if (ny < 0 || ny >= H) return false;
+      for (let dx = -r; dx <= r; dx++) {
+        const nx = gx + dx;
+        if (nx < 0 || nx >= W) return false;
+        const o = owner[layer][ny * W + nx];
+        if (o !== FREE && o !== net) return false;
+      }
+    }
+    return true;
+  };
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = out[out.length - 1];
+    const cur = pts[i];
+    const next = pts[i + 1];
+    const dx1 = cur[0] - prev[0], dy1 = cur[1] - prev[1];
+    const dx2 = next[0] - cur[0], dy2 = next[1] - cur[1];
+    const h1 = Math.abs(dy1) < eps && Math.abs(dx1) >= PITCH * 2;
+    const v1 = Math.abs(dx1) < eps && Math.abs(dy1) >= PITCH * 2;
+    const h2 = Math.abs(dy2) < eps && Math.abs(dx2) >= PITCH * 2;
+    const v2 = Math.abs(dx2) < eps && Math.abs(dy2) >= PITCH * 2;
+    if ((h1 && v2) || (v1 && h2)) {
+      const sx1 = Math.sign(dx1), sy1 = Math.sign(dy1);
+      const sx2 = Math.sign(dx2), sy2 = Math.sign(dy2);
+      const p1: [number, number] = [cur[0] - sx1 * PITCH, cur[1] - sy1 * PITCH];
+      const p2: [number, number] = [cur[0] + sx2 * PITCH, cur[1] + sy2 * PITCH];
+      const mgx = Math.round((p1[0] + p2[0]) / (2 * PITCH));
+      const mgy = Math.round((p1[1] + p2[1]) / (2 * PITCH));
+      const diagGx = Math.round((cur[0] - sx1 * PITCH + sx2 * PITCH) / PITCH);
+      const diagGy = Math.round((cur[1] - sy1 * PITCH + sy2 * PITCH) / PITCH);
+      if (isClear(mgx, mgy) && isClear(diagGx, diagGy)) {
+        const di = diagGy * W + diagGx;
+        if (owner[layer][di] === FREE) owner[layer][di] = net;
+        out.push(p1, p2);
+        continue;
+      }
+    }
+    out.push(cur);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
 function simplify(pts: [number, number][]): [number, number][] {
   const out: [number, number][] = [];
   for (const p of pts) {
@@ -337,4 +435,15 @@ export function autoRoute(project: Project): RouteResult {
     conns = [...conns.filter((c) => failedKeys.has(key(c))), ...conns.filter((c) => !failedKeys.has(key(c)))];
   }
   return best!;
+}
+
+/** 선택한 단일 넷만 기존 다른 넷의 배선을 유지한 채 다시 배선 */
+export function routeSingleNet(project: Project, netName: string): RouteResult {
+  const net = project.nets.find((n) => n.name === netName);
+  const keepTracks = project.tracks.filter((tr) => tr.net !== netName);
+  const keepVias = project.vias.filter((v) => v.net !== netName);
+  if (!net) return { tracks: keepTracks, vias: keepVias, failed: [] };
+  const conns: [string, PlacedPad, PlacedPad][] = netConnections(project.parts, net).map(([a, b]) => [net.name, a, b]);
+  if (!conns.length) return { tracks: keepTracks, vias: keepVias, failed: [] };
+  return routeOnce(project, conns, { tracks: keepTracks, vias: keepVias });
 }

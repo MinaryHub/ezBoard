@@ -14,19 +14,16 @@ npm run dev     # http://localhost:5173
 1. **회로 만들기** — 왼쪽 AI 창에 "버튼 누르면 LED 켜지는 회로"처럼 입력 (⚙️에서 API 키 입력). 키 없이 예제로도 체험 가능.
    - **자동 점검**: AI 초안을 적용하기 전에 검사해서, 없는 핀·합선·연결 안 된 부품·LED 저항 누락이 있으면 AI에게 최대 2번 고쳐 달라고 다시 묻습니다 (`src/lib/build.ts`).
 2. **회로도 확인** — 📐 회로도 화면에서 기호·전선으로 회로를 확인 (끌어서 정리, R/더블클릭 회전, 🧹 자동 정리)
-3. **부품 배치** — 자동 배치 후, 부품을 끌어서 옮기기 (R: 회전, Delete: 삭제)
-4. **배선** — ⚡ 자동 배선 (2층 A* 라우터, 전원선 기본 0.8mm + 넷별 커스텀 배선 폭 0.4~2.0mm, ESP32 무선 안테나 금지 구역 자동 우회)
-5. **검사** — 겹침, 보드 밖, 미배선, 구리 간격, LED 저항 누락, 3.3V MCU에 5V 직결 경고, 안테나 킵아웃 침범, I2C 풀업·디커플링 커패시터 안내
-6. **주문 파일** — 거버(RS-274X, 커넥터 핀 이름 실크스크린 포함) + 드릴 + BOM zip → JLCPCB/PCBWay에 업로드
-   - **KiCad 8 내보내기**: `.kicad_pcb` 파일로 저장해 KiCad에서 바로 수동 수정·3D 미리보기 가능
-   - **1:1 실寸 인쇄 / SVG**: 실제 mm 크기와 1:1 교정 눈금자를 인쇄해 종이 위에서 부품 피치 사전 검증
-   - **보드 마무리**(주문 탭): GND 구리 채우기(양면, 다른 넷과 0.5mm, 열 차단 다리, 안테나 킵아웃 자동 제외)와 M3 고정 나사 구멍 4개(`ezboard-NPTH.drl`). 배선이 막히면 보드를 100mm까지 조금씩 키워 다시 시도합니다.
+3. **부품 배치** — 4방향 패드 기준 스마트 자동 배치 + 외곽 커넥터 **위치 잠금(`🔒`)** 지원 (드래그 이동, R: 회전, Delete: 삭제)
+4. **배선** — ⚡ 자동 배선 (2층 A* 라우터 + 45° 코너 챔퍼, 넷별 커스텀 배선 폭 0.4~2.0mm, **단일 넷 부분 재배선**, ESP32 안테나 금지 구역 자동 우회)
+5. **검사 · 펌웨어** — 겹침·구리 간격·3.3V/5V 혼용·안테나 침범 검사 + MCU 핀 매핑 기반 **Arduino(`.ino`) / MicroPython 예제 코드** 생성 & 코드 복사
+6. **공유 · 보관함 · 주문 파일** — 다중 프로젝트 로컬 **보관함**, 서버 없는 **URL 링크 공유(`#p=...`)**, 거버(RS-274X) + 드릴 + BOM + KiCad 8(`.kicad_pcb`) + 1:1 실寸 SVG 올인원 zip
 
 ## 구조
 - `src/lib/library.ts` 부품 라이브러리·풋프린트 (스루홀 52종: 기본 부품, 트랜지스터·MOSFET, 레귤레이터, DC 배럴잭·PTC 퓨즈·벅 컨버터·5V 릴레이·JST-XH 2~4핀·2×4 헤더, 555·LM358·74HC595·ULN2003·L293D, 아두이노 나노·ESP32 DevKit·라즈베리 파이 피코, 센서·모듈 연결 소켓)
 - `src/lib/ai.ts` Claude/Gemini/OpenAI 연결, 시스템 프롬프트, 회로 JSON 파싱
-- `src/lib/geometry.ts` 자동 배치, 래츠네스트
-- `src/lib/router.ts` 자동 배선기 (넷별 배선 폭, 안테나 킵아웃 차단)
+- `src/lib/geometry.ts` 4방향 패드 거리 기반 자동 배치(위치 잠금·안테나 외곽 우선), 래츠네스트
+- `src/lib/router.ts` 자동 배선기 (45° 코너 챔퍼, 넷별 배선 폭, 단일 넷 재배선, 안테나 킵아웃 차단)
 - `src/lib/symbols.ts`, `schematic.ts` 회로도 기호, 자동 배치, 직각 전선 배선
 - `src/lib/drc.ts` 설계 규칙 검사(DRC) · 전기 규칙 검사(ERC)
 - `src/lib/build.ts` AI 회로 → 배치·배선 (적용과 자동 점검이 함께 씀)
@@ -34,12 +31,14 @@ npm run dev     # http://localhost:5173
 - `src/lib/gerber.ts`, `font.ts` 거버/드릴/BOM 및 커넥터 핀 실크스크린 생성
 - `src/lib/kicad.ts` KiCad 8 `.kicad_pcb` S-expression 내보내기
 - `src/lib/renderSvg.ts` 1:1 실寸 인쇄용 / PCB / 회로도 독립 SVG 렌더러
-- `mcp/server.ts` MCP(Model Context Protocol) stdio 서버
-- `src/components/*` UI (채팅, PCB 캔버스, 오른쪽 패널, 설정)
+- `src/lib/firmware.ts` MCU 핀 매핑 분석 및 Arduino/MicroPython 예제 펌웨어 생성기
+- `src/lib/projects.ts` 다중 프로젝트 로컬 보관함 및 URL 해시(`#p=...`) 압축 공유
+- `mcp/server.ts` MCP(Model Context Protocol) stdio 서버 (도구 10종 · 리소스 2종 · 프롬프트 2종)
+- `src/components/*` UI (채팅, PCB 캔버스, 오른쪽 패널, 보관함 모달, 설정)
 
 ## MCP 서버 (Claude Code · Claude Desktop · Cursor 연동)
 
-외부 AI 에이전트에서 ezBoard의 부품 조회·회로 생성·자동 배선·DRC·거버/KiCad/SVG 내보내기를 MCP 도구로 바로 호출할 수 있습니다.
+외부 AI 에이전트에서 ezBoard의 부품 조회·회로 생성·증분 편집·자동 배선·DRC·시각적 PNG 검증·펌웨어 생성·거버/KiCad 내보내기를 MCP 도구로 바로 호출할 수 있습니다.
 
 ```bash
 npm run mcp
@@ -58,8 +57,9 @@ MCP 클라이언트 설정 예시 (`claude_desktop_config.json`, `.mcp.json`, Cu
 }
 ```
 
-- **제공 도구 (7개)**: `ezboard_list_parts`, `ezboard_build_circuit`, `ezboard_run_drc`, `ezboard_reroute`, `ezboard_export_gerber`, `ezboard_export_kicad`, `ezboard_render_svg`
+- **제공 도구 (10개)**: `ezboard_list_parts`, `ezboard_build_circuit`, `ezboard_patch_project`, `ezboard_run_drc`, `ezboard_reroute`, `ezboard_export_gerber`, `ezboard_export_kicad`, `ezboard_render_svg`, `ezboard_render_png` (멀티모달 PNG 이미지 반환), `ezboard_generate_firmware`
 - **제공 리소스 (2개)**: `ezboard://library/summary`, `ezboard://examples`
+- **제공 프롬프트 (2개)**: `design_tht_pcb`, `review_and_fix_pcb`
 
 API 키는 각 AI 회사 API로만 직접 전송됩니다. **데스크톱 앱**에서는 운영체제 보안 저장소(macOS 키체인, Windows DPAPI, Linux 키링)로 암호화해 `ai-keys.json`(앱 데이터 폴더)에 두고 localStorage에는 남기지 않습니다 (`electron/secure-keys.cjs`). 예전 버전이 localStorage에 남긴 키는 처음 실행할 때 옮겨집니다. 웹·안드로이드와 키링이 없는 Linux는 예전처럼 localStorage에 둡니다.
 

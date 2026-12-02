@@ -5,6 +5,7 @@ import SchematicCanvas from './components/SchematicCanvas';
 import ChatPanel from './components/ChatPanel';
 import SidePanel, { type Tab } from './components/SidePanel';
 import SettingsModal from './components/SettingsModal';
+import ProjectsModal from './components/ProjectsModal';
 import Tooltip from './components/Tooltip';
 import Icon, { type IconName } from './components/Icon';
 import { AboutDialog, UpdateDialog } from './components/HelpDialogs';
@@ -12,6 +13,8 @@ import { autoCheck, type UpdateInfo } from './lib/update';
 import { initAutoUpdate, useAutoUpdate } from './lib/autoupdate';
 import { APP_VERSION, DISCUSSIONS_URL, SPONSORS_URL, newIssueUrl, openExternal } from './lib/meta';
 import { runDrc } from './lib/drc';
+import { autoRoute } from './lib/router';
+import { decodeProjectHash, encodeProjectHash } from './lib/projects';
 import { saveFile } from './lib/platform';
 import { exportCanvasPng, exportCanvasSvg } from './lib/exportImage';
 import { useLang, useT, type TKey } from './i18n';
@@ -47,6 +50,7 @@ export default function App() {
   const t = useT();
   const [tab, setTab] = useState<Tab>('part');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   // 휴대폰 화면에서는 한 번에 한 영역만 보여준다
   const [pane, setPane] = useState<'chat' | 'stage' | 'side'>('chat');
   // 데스크톱 패널 접기·너비 조절
@@ -71,6 +75,20 @@ export default function App() {
     const id = setTimeout(() => { autoCheck().then((info) => info && setUpdateInfo(info)); void initAutoUpdate(); }, 3000);
     return () => clearTimeout(id);
   }, []);
+
+  // 공유 URL 해시(#p=...)로 열린 경우 회로를 복원하고 자동 배선
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (!hash.startsWith('#p=')) return;
+    void decodeProjectHash(hash).then((loaded) => {
+      if (!loaded) return;
+      const routed = loaded.nets.length && !loaded.tracks.length ? autoRoute(loaded) : null;
+      const ready = routed ? { ...loaded, tracks: routed.tracks, vias: routed.vias } : loaded;
+      useStore.getState().loadProject(ready);
+      useStore.getState().notify(t('toast.shareLoaded', { name: ready.name }));
+      try { window.history.replaceState(null, '', window.location.pathname + window.location.search); } catch { /* 무시 */ }
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // 도움말·단축키 메뉴: 바깥을 누르거나 Esc로 닫기
   useEffect(() => {
     if (!helpOpen && !keysOpen) return;
@@ -247,8 +265,27 @@ export default function App() {
           <button className="ghost version" onClick={() => setDialog('about')} data-tip={t('tip.version', { v: APP_VERSION })} aria-label={t('help.about')}>v{APP_VERSION}</button>
         </div>
         <button className="ghost mi" onClick={() => { if (!project.parts.length || confirm(t('top.confirmNew'))) st.newProject(); }} data-tip={t('tip.new')} aria-label={t('top.new')}><Icon name="new" size={16} /><span className="lbl">{t('top.new')}</span></button>
+        <button className="ghost mi" onClick={() => setLibraryOpen(true)} data-tip={t('tip.library')} aria-label={t('top.library')}><Icon name="folder" size={16} /><span className="lbl">{t('top.library')}</span></button>
         <button className="ghost mi" onClick={() => fileRef.current?.click()} data-tip={t('tip.open')} aria-label={t('top.open')}><Icon name="open" size={16} /><span className="lbl">{t('top.open')}</span></button>
         <button className="ghost mi" onClick={saveProject} data-tip={t('tip.save')} aria-label={t('top.save')}><Icon name="save" size={16} /><span className="lbl">{t('top.save')}</span></button>
+        <button
+          className="ghost mi"
+          disabled={!project.parts.length}
+          onClick={async () => {
+            try {
+              const hash = await encodeProjectHash(useStore.getState().project);
+              const base = window.location.href.split('#')[0];
+              await navigator.clipboard.writeText(`${base}${hash}`);
+              st.notify(t('toast.shareCopied'));
+            } catch (e) {
+              st.notify(t('toast.saveFail', { msg: (e as Error).message }));
+            }
+          }}
+          data-tip={t('tip.share')}
+          aria-label={t('top.share')}
+        >
+          <Icon name="share" size={15} /><span className="lbl">{t('top.share')}</span>
+        </button>
         <div className="menu-wrap" ref={helpRef}>
           <button className={`ghost mi ${helpOpen ? 'open' : ''}`} onClick={() => setHelpOpen((o) => !o)} data-tip={helpOpen ? undefined : t('tip.help')} aria-label={t('help.menu')} aria-haspopup="menu" aria-expanded={helpOpen}>
             <Icon name="help" size={16} /><span className="lbl">{t('help.menu')}</span>
@@ -503,6 +540,7 @@ export default function App() {
       )}
 
       {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+      {libraryOpen && <ProjectsModal onClose={() => setLibraryOpen(false)} />}
       {dialog === 'update' && <UpdateDialog initial={updateInfo} onClose={() => setDialog(null)} />}
       {dialog === 'about' && <AboutDialog onClose={() => setDialog(null)} />}
       <Toast />

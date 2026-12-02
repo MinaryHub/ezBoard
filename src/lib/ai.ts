@@ -324,6 +324,7 @@ export function circuitToParts(c: AiCircuit, prev: Part[]): { parts: Part[]; kee
       x: old?.x ?? 0,
       y: old?.y ?? 0,
       rot: old?.rot ?? 0,
+      locked: old?.locked ? true : undefined,
     };
   });
   return { parts, keep };

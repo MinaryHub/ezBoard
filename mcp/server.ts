@@ -17,7 +17,8 @@ import { bomItems, buildBom, buildGerbers } from '../src/lib/gerber';
 import { exportKicadPcb } from '../src/lib/kicad';
 import { LIBRARY, LIBRARY_LIST, librarySummary } from '../src/lib/library';
 import { renderPcbSvg, renderSchematicSvg, renderTrueScaleSvg } from '../src/lib/renderSvg';
-import { autoRoute } from '../src/lib/router';
+import { autoRoute, routeSingleNet } from '../src/lib/router';
+import { analyzeMcuPins, detectMcu, generateStarterFirmware } from '../src/lib/firmware';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -31,6 +32,14 @@ interface JsonRpcResponse {
   id: string | number | null;
   result?: unknown;
   error?: { code: number; message: string; data?: unknown };
+}
+
+type ToolContent =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string };
+
+interface ToolResponse {
+  content: ToolContent[];
 }
 
 const PKG_VERSION = (() => {
@@ -66,6 +75,7 @@ function normalizeProject(raw: unknown): Project {
       y: Number.isFinite(Number(p.y)) ? Number(p.y) : 0,
       rot: Number.isFinite(Number(p.rot)) ? (((Math.round(Number(p.rot) / 90) * 90) % 360) + 360) % 360 : 0,
       note: typeof p.note === 'string' ? p.note : undefined,
+      locked: p.locked === true ? true : undefined,
     }));
   const nets: Net[] = Array.isArray(r.nets)
     ? r.nets
@@ -185,13 +195,14 @@ const TOOLS = [
   },
   {
     name: 'ezboard_reroute',
-    description: 'Re-place (optional) and re-route a PCB project, optionally updating board size, GND pour, or M3 mounting holes.',
+    description: 'Re-place (optional) and re-route all nets or a single net (`netName`) of a PCB project, optionally updating board size, GND pour, or M3 mounting holes.',
     inputSchema: {
       type: 'object',
       properties: {
         project: { type: 'object', description: 'ezBoard Project JSON object' },
         projectPath: { type: 'string', description: 'Path to an .ezboard.json file' },
-        autoPlace: { type: 'boolean', description: 'Re-run auto placement before routing (default false)' },
+        netName: { type: 'string', description: 'Optional: re-route ONLY this net while preserving all other nets tracks/vias' },
+        autoPlace: { type: 'boolean', description: 'Re-run auto placement before routing (respects locked parts; default false)' },
         board: {
           type: 'object',
           properties: {
@@ -201,6 +212,53 @@ const TOOLS = [
         },
         pour: { type: 'boolean' },
         holes: { type: 'boolean' },
+        outputPath: { type: 'string', description: 'Optional path to save updated .ezboard.json' },
+      },
+    },
+  },
+  {
+    name: 'ezboard_patch_project',
+    description: 'Incrementally edit an existing ezBoard project (add/update/remove parts or nets, move/lock parts) while preserving manual placements and locked components, then re-route and run DRC.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'object', description: 'ezBoard Project JSON object' },
+        projectPath: { type: 'string', description: 'Path to an .ezboard.json file' },
+        removeParts: { type: 'array', items: { type: 'string' }, description: 'Part refs to remove (also pruned from nets)' },
+        upsertParts: {
+          type: 'array',
+          description: 'Parts to add or update in place (preserves existing coordinates/lock unless specified)',
+          items: {
+            type: 'object',
+            required: ['ref'],
+            properties: {
+              ref: { type: 'string' },
+              type: { type: 'string' },
+              value: { type: 'string' },
+              note: { type: 'string' },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              rot: { type: 'number' },
+              locked: { type: 'boolean' },
+            },
+          },
+        },
+        removeNets: { type: 'array', items: { type: 'string' }, description: 'Net names to remove' },
+        upsertNets: {
+          type: 'array',
+          description: 'Nets to add or replace by name',
+          items: {
+            type: 'object',
+            required: ['name', 'pins'],
+            properties: {
+              name: { type: 'string' },
+              pins: { type: 'array', items: { type: 'string' } },
+              width: { type: 'number' },
+            },
+          },
+        },
+        autoPlaceNew: { type: 'boolean', description: 'Auto-place newly added parts without moving existing parts (default true)' },
+        reroute: { type: 'boolean', description: 'Re-route after applying patch (default true)' },
         outputPath: { type: 'string', description: 'Optional path to save updated .ezboard.json' },
       },
     },
@@ -247,6 +305,36 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'ezboard_render_png',
+    description: 'Render a rasterized PNG image of the PCB or schematic and return it as a multimodal MCP image block so AI agents can visually inspect layout, silkscreen, and routing quality.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'object', description: 'ezBoard Project JSON object' },
+        projectPath: { type: 'string', description: 'Path to an .ezboard.json file' },
+        kind: {
+          type: 'string',
+          enum: ['pcb_edit', 'pcb_real', 'pcb_real_back', 'schematic', 'true_scale'],
+          description: 'Render mode (default: pcb_real)',
+        },
+        width: { type: 'number', description: 'Output PNG width in pixels (400..2400, default 1200)' },
+        outputPath: { type: 'string', description: 'Optional path to save the .png file' },
+      },
+    },
+  },
+  {
+    name: 'ezboard_generate_firmware',
+    description: 'Analyze MCU (Arduino Nano, ESP32 DevKit, Raspberry Pi Pico) pin connections in an ezBoard project and generate a pin-mapped starter sketch (.ino or MicroPython).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'object', description: 'ezBoard Project JSON object' },
+        projectPath: { type: 'string', description: 'Path to an .ezboard.json file' },
+        lang: { type: 'string', enum: ['ko', 'en'], description: 'Explanation language (default: en)' },
+      },
+    },
+  },
 ];
 
 const RESOURCES = [
@@ -259,8 +347,25 @@ const RESOURCES = [
   {
     uri: 'ezboard://examples',
     name: 'ezBoard Example Circuits',
-    description: 'Verified starter circuit definitions (LED, timer, Arduino, sensor boards)',
+    description: 'Verified starter circuit definitions (LED, timer, Arduino, ESP32, 12V relay boards)',
     mimeType: 'application/json',
+  },
+];
+
+const PROMPTS = [
+  {
+    name: 'design_tht_pcb',
+    description: 'End-to-end guided workflow to design, verify (DRC + visual PNG), and export a JLCPCB-ready through-hole PCB',
+    arguments: [
+      { name: 'requirement', description: 'Plain-language hardware requirement (e.g. "ESP32 DHT22 + OLED monitor powered by USB-C")', required: true },
+    ],
+  },
+  {
+    name: 'review_and_fix_pcb',
+    description: 'Audit an existing ezBoard project file via DRC/ERC and visual PNG inspection, then fix issues incrementally with ezboard_patch_project',
+    arguments: [
+      { name: 'projectPath', description: 'Path to an existing .ezboard.json file', required: true },
+    ],
   },
 ];
 
@@ -394,10 +499,13 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
       }
       if (typeof args.pour === 'boolean') project = { ...project, pour: args.pour };
       if (typeof args.holes === 'boolean') project = { ...project, holes: args.holes };
-      if (args.autoPlace === true) {
+      const netName = typeof args.netName === 'string' && args.netName.trim() ? args.netName.trim() : '';
+      if (args.autoPlace === true && !netName) {
         project = autoPlace({ ...project, tracks: [], vias: [] }, new Set());
       }
-      const route = autoRoute({ ...project, tracks: [], vias: [] });
+      const route = netName
+        ? routeSingleNet(project, netName)
+        : autoRoute({ ...project, tracks: [], vias: [] });
       project = { ...project, tracks: route.tracks, vias: route.vias };
       const issues = runDrc(project);
       let savedPath: string | undefined;
@@ -406,8 +514,122 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
       }
       return {
         savedPath,
+        netName: netName || undefined,
         route: {
-          routed: route.routed,
+          failedCount: route.failed.length,
+          failed: route.failed,
+          tracks: route.tracks.length,
+          vias: route.vias.length,
+        },
+        drc: {
+          ok: !issues.some((i) => i.level === 'error'),
+          errors: issues.filter((i) => i.level === 'error').length,
+          warnings: issues.filter((i) => i.level === 'warning').length,
+          issues,
+        },
+        project,
+      };
+    }
+
+    case 'ezboard_patch_project': {
+      let project = loadProjectArg(args);
+      const addedParts: string[] = [];
+      const updatedParts: string[] = [];
+      const removedParts: string[] = [];
+      const updatedNets: string[] = [];
+
+      // 1. Remove parts (and prune their pins from nets)
+      const rmParts = new Set(Array.isArray(args.removeParts) ? (args.removeParts as unknown[]).map((x) => String(x).trim().toLowerCase()).filter(Boolean) : []);
+      let parts = project.parts.filter((p) => {
+        if (rmParts.has(p.ref.toLowerCase())) { removedParts.push(p.ref); return false; }
+        return true;
+      });
+      let nets = project.nets.map((n) => ({
+        ...n,
+        pins: n.pins.filter((pin) => {
+          const dot = pin.lastIndexOf('.');
+          const r = dot >= 0 ? pin.slice(0, dot).trim().toLowerCase() : '';
+          return !rmParts.has(r);
+        }),
+      })).filter((n) => n.pins.length > 0);
+
+      // 2. Upsert parts
+      const keepRefs = new Set(parts.map((p) => p.ref));
+      if (Array.isArray(args.upsertParts)) {
+        for (const raw of args.upsertParts as Record<string, unknown>[]) {
+          const ref = String(raw.ref ?? '').trim();
+          if (!ref) throw new Error('Each upsertParts entry requires "ref"');
+          const idx = parts.findIndex((p) => p.ref.toLowerCase() === ref.toLowerCase());
+          if (idx >= 0) {
+            const cur = parts[idx];
+            const nextType = typeof raw.type === 'string' && raw.type.trim() ? raw.type.trim() : cur.type;
+            if (!LIBRARY[nextType]) throw new Error(`Unknown part type "${nextType}" for ${ref}`);
+            parts[idx] = {
+              ...cur,
+              type: nextType,
+              value: typeof raw.value === 'string' ? raw.value : cur.value,
+              note: typeof raw.note === 'string' ? raw.note : cur.note,
+              x: Number.isFinite(Number(raw.x)) ? Number(raw.x) : cur.x,
+              y: Number.isFinite(Number(raw.y)) ? Number(raw.y) : cur.y,
+              rot: Number.isFinite(Number(raw.rot)) ? (((Math.round(Number(raw.rot) / 90) * 90) % 360) + 360) % 360 : cur.rot,
+              locked: typeof raw.locked === 'boolean' ? (raw.locked ? true : undefined) : cur.locked,
+            };
+            updatedParts.push(ref);
+          } else {
+            const type = String(raw.type ?? '').trim();
+            if (!type || !LIBRARY[type]) throw new Error(`Unknown or missing part type "${type}" for new part ${ref}`);
+            const hasCoords = Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.y));
+            parts.push({
+              ref,
+              type,
+              value: typeof raw.value === 'string' ? raw.value : LIBRARY[type].defaultValue,
+              note: typeof raw.note === 'string' ? raw.note : undefined,
+              x: hasCoords ? Number(raw.x) : 0,
+              y: hasCoords ? Number(raw.y) : 0,
+              rot: Number.isFinite(Number(raw.rot)) ? (((Math.round(Number(raw.rot) / 90) * 90) % 360) + 360) % 360 : 0,
+              locked: raw.locked === true ? true : undefined,
+            });
+            if (hasCoords) keepRefs.add(ref);
+            addedParts.push(ref);
+          }
+        }
+      }
+
+      // 3. Remove & upsert nets
+      const rmNets = new Set(Array.isArray(args.removeNets) ? (args.removeNets as unknown[]).map((x) => String(x).trim()) : []);
+      if (rmNets.size) nets = nets.filter((n) => !rmNets.has(n.name));
+      if (Array.isArray(args.upsertNets)) {
+        for (const raw of args.upsertNets as Record<string, unknown>[]) {
+          const nName = String(raw.name ?? '').trim();
+          const pins = Array.isArray(raw.pins) ? raw.pins.map((x) => String(x).trim()).filter(Boolean) : [];
+          if (!nName || !pins.length) throw new Error('Each upsertNets entry requires non-empty "name" and "pins"');
+          const nextNet: Net = { name: nName, pins };
+          const w = Number(raw.width);
+          if (Number.isFinite(w) && w >= 0.25 && w <= 3.0) nextNet.width = Math.round(w * 100) / 100;
+          const idx = nets.findIndex((n) => n.name === nName);
+          if (idx >= 0) nets[idx] = nextNet;
+          else nets.push(nextNet);
+          updatedNets.push(nName);
+        }
+      }
+
+      project = { ...project, parts, nets, tracks: [], vias: [] };
+      const autoPlaceNew = args.autoPlaceNew !== false;
+      if (autoPlaceNew && addedParts.length) {
+        project = autoPlace(project, keepRefs);
+      }
+      const doReroute = args.reroute !== false;
+      const route = doReroute ? autoRoute(project) : { tracks: project.tracks, vias: project.vias, failed: [] };
+      project = { ...project, tracks: route.tracks, vias: route.vias };
+      const issues = runDrc(project);
+      let savedPath: string | undefined;
+      if (typeof args.outputPath === 'string' && args.outputPath.trim()) {
+        savedPath = writeTextFile(args.outputPath, JSON.stringify(project, null, 2));
+      }
+      return {
+        savedPath,
+        diff: { addedParts, updatedParts, removedParts, updatedNets },
+        route: {
           failedCount: route.failed.length,
           failed: route.failed,
           tracks: route.tracks.length,
@@ -491,9 +713,59 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
       };
     }
 
+    case 'ezboard_render_png': {
+      const project = loadProjectArg(args);
+      const kind = typeof args.kind === 'string' ? args.kind : 'pcb_real';
+      const targetW = Number.isFinite(Number(args.width)) ? Math.min(2400, Math.max(400, Math.round(Number(args.width)))) : 1200;
+      let svg: string;
+      if (kind === 'true_scale') svg = renderTrueScaleSvg(project);
+      else if (kind === 'schematic') svg = renderSchematicSvg(project);
+      else if (kind === 'pcb_edit') svg = renderPcbSvg(project, { mode: 'edit' });
+      else if (kind === 'pcb_real_back') svg = renderPcbSvg(project, { mode: 'real', side: 'bottom' });
+      else svg = renderPcbSvg(project, { mode: 'real', side: 'top' });
+
+      const { default: sharp } = await import('sharp');
+      const pngBuf = await sharp(Buffer.from(svg, 'utf8')).resize({ width: targetW }).png().toBuffer();
+      const meta = await sharp(pngBuf).metadata();
+      let savedPath: string | undefined;
+      if (typeof args.outputPath === 'string' && args.outputPath.trim()) {
+        savedPath = resolve(args.outputPath);
+        mkdirSync(dirname(savedPath), { recursive: true });
+        writeFileSync(savedPath, pngBuf);
+      }
+      const resp: ToolResponse = {
+        content: [
+          { type: 'image', data: pngBuf.toString('base64'), mimeType: 'image/png' },
+          {
+            type: 'text',
+            text: JSON.stringify({ kind, width: meta.width ?? targetW, height: meta.height ?? 0, bytes: pngBuf.length, savedPath }, null, 2),
+          },
+        ],
+      };
+      return resp;
+    }
+
+    case 'ezboard_generate_firmware': {
+      const project = loadProjectArg(args);
+      const lang = args.lang === 'ko' ? 'ko' : 'en';
+      const mcu = detectMcu(project);
+      if (!mcu) {
+        throw new Error('No supported MCU (arduino_nano, esp32_devkit, pico) found in this project.');
+      }
+      return {
+        mcu: { ref: mcu.ref, type: mcu.type, value: mcu.value },
+        pins: analyzeMcuPins(project, mcu),
+        markdown: generateStarterFirmware(project, lang),
+      };
+    }
+
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
+}
+
+function isToolResponse(v: unknown): v is ToolResponse {
+  return !!v && typeof v === 'object' && Array.isArray((v as ToolResponse).content);
 }
 
 async function handleRequest(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
@@ -511,7 +783,7 @@ async function handleRequest(req: JsonRpcRequest): Promise<JsonRpcResponse | nul
           id,
           result: {
             protocolVersion: clientProto,
-            capabilities: { tools: {}, resources: {} },
+            capabilities: { tools: {}, resources: {}, prompts: {} },
             serverInfo: SERVER_INFO,
           },
         };
@@ -528,13 +800,10 @@ async function handleRequest(req: JsonRpcRequest): Promise<JsonRpcResponse | nul
         const toolArgs = (params?.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<string, unknown>;
         try {
           const data = await callTool(toolName, toolArgs);
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-            },
-          };
+          const result = isToolResponse(data)
+            ? data
+            : { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+          return { jsonrpc: '2.0', id, result };
         } catch (err) {
           return {
             jsonrpc: '2.0',
@@ -574,6 +843,71 @@ async function handleRequest(req: JsonRpcRequest): Promise<JsonRpcResponse | nul
           jsonrpc: '2.0',
           id,
           error: { code: -32002, message: `Resource not found: ${uri}` },
+        };
+      }
+
+      case 'prompts/list':
+        return { jsonrpc: '2.0', id, result: { prompts: PROMPTS } };
+
+      case 'prompts/get': {
+        const name = typeof params?.name === 'string' ? params.name : '';
+        const pArgs = (params?.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<string, string>;
+        if (name === 'design_tht_pcb') {
+          const reqText = pArgs.requirement || 'a beginner-friendly through-hole PCB';
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              description: 'Guided THT PCB design workflow using ezBoard MCP',
+              messages: [
+                {
+                  role: 'user',
+                  content: {
+                    type: 'text',
+                    text: [
+                      `Design a complete, manufacturable through-hole PCB for: ${reqText}`,
+                      '',
+                      'Follow these steps with ezBoard MCP tools:',
+                      '1. Read `ezboard://library/summary` (or call `ezboard_list_parts`) so every part type and pin name is exact.',
+                      '2. Call `ezboard_build_circuit` with appropriate power trace widths (1.2-1.5mm for power/high-current nets), decoupling caps, and LED series resistors.',
+                      '3. Inspect `drc.issues` — if any error or warning appears (like `voltMix`, `ledNoR`, `unrouted`), fix it with `ezboard_patch_project` until 0 errors.',
+                      '4. Call `ezboard_render_png` (`kind: "pcb_real"`) to visually inspect silkscreen, polarity marks, and layout.',
+                      '5. Export manufacturing files (`ezboard_export_gerber`, `ezboard_export_kicad`) and starter firmware (`ezboard_generate_firmware`) if an MCU is present.',
+                    ].join('\n'),
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (name === 'review_and_fix_pcb') {
+          const path = pArgs.projectPath || './project.ezboard.json';
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              description: 'Audit and repair an existing ezBoard PCB project',
+              messages: [
+                {
+                  role: 'user',
+                  content: {
+                    type: 'text',
+                    text: [
+                      `Audit the ezBoard project at "${path}":`,
+                      '1. Run `ezboard_run_drc` and `ezboard_render_png` (`kind: "pcb_edit"`).',
+                      '2. Report any electrical risks (3.3V/5V mix, missing LED resistor, antenna keepout, clearance, unrouted nets).',
+                      '3. Apply targeted fixes with `ezboard_patch_project` while preserving locked part coordinates, then re-verify with `ezboard_run_drc`.',
+                    ].join('\n'),
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: `Unknown prompt: ${name}` },
         };
       }
 

@@ -12,28 +12,40 @@ function formatInline(escaped: string): string {
 }
 
 export function renderMarkdown(src: string): string {
-  const blocks = src.replace(/\r\n/g, '\n').split(/```[^\n]*\n?/);
-  return blocks
-    .map((b, i) => {
-      if (i % 2 === 1) return `<pre>${escapeHtml(b)}</pre>`;
-      const lines = escapeHtml(b).split('\n');
-      const out: string[] = [];
-      let list: 'ul' | 'ol' | null = null;
-      const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
-      for (const raw of lines) {
-        const line = formatInline(raw);
-        const ul = line.match(/^\s*[-*•]\s+(.*)/);
-        const ol = line.match(/^\s*\d+[.)]\s+(.*)/);
-        const h = line.match(/^#{1,6}\s+(.*)/);
-        if (ul) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push(`<li>${ul[1]}</li>`); }
-        else if (ol) { if (list !== 'ol') { close(); out.push('<ol>'); list = 'ol'; } out.push(`<li>${ol[1]}</li>`); }
-        else if (h) { close(); out.push(`<h4>${h[1]}</h4>`); }
-        else if (line.trim() === '') { close(); out.push('<div class="gap"></div>'); }
-        else { close(); out.push(`<p>${line}</p>`); }
-      }
-      close();
-      return out.join('');
-    })
-    .join('');
+  const normalized = src.replace(/\r\n/g, '\n');
+  const out: string[] = [];
+  const re = /```([A-Za-z0-9_+#.-]*)[ \t]*\n?([\s\S]*?)```/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+
+  const renderProse = (chunk: string) => {
+    const lines = escapeHtml(chunk).split('\n');
+    const html: string[] = [];
+    let list: 'ul' | 'ol' | null = null;
+    const close = () => { if (list) { html.push(`</${list}>`); list = null; } };
+    for (const raw of lines) {
+      const line = formatInline(raw);
+      const ul = line.match(/^\s*[-*•]\s+(.*)/);
+      const ol = line.match(/^\s*\d+[.)]\s+(.*)/);
+      const h = line.match(/^#{1,6}\s+(.*)/);
+      if (ul) { if (list !== 'ul') { close(); html.push('<ul>'); list = 'ul'; } html.push(`<li>${ul[1]}</li>`); }
+      else if (ol) { if (list !== 'ol') { close(); html.push('<ol>'); list = 'ol'; } html.push(`<li>${ol[1]}</li>`); }
+      else if (h) { close(); html.push(`<h4>${h[1]}</h4>`); }
+      else if (line.trim() === '') { close(); html.push('<div class="gap"></div>'); }
+      else { close(); html.push(`<p>${line}</p>`); }
+    }
+    close();
+    return html.join('');
+  };
+
+  while ((m = re.exec(normalized))) {
+    if (m.index > last) out.push(renderProse(normalized.slice(last, m.index)));
+    const lang = escapeHtml((m[1] || 'code').trim());
+    const code = escapeHtml(m[2].replace(/\n$/, ''));
+    out.push(`<div class="code-wrap"><div class="code-head"><span>${lang}</span><button type="button" class="code-copy" data-code-copy>Copy</button></div><pre>${code}</pre></div>`);
+    last = m.index + m[0].length;
+  }
+  if (last < normalized.length) out.push(renderProse(normalized.slice(last)));
+  return out.join('');
 }
 

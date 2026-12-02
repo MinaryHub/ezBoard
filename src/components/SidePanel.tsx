@@ -81,7 +81,7 @@ function PartTab() {
   const project = useStore((s) => s.project);
   const selected = useStore((s) => s.selected);
   const stage = useStore((s) => s.stage);
-  const { select, updatePart, rotatePart, rotateSchPart, duplicatePart, deletePart } = useStore.getState();
+  const { select, updatePart, rotatePart, rotateSchPart, toggleLockPart, duplicatePart, deletePart } = useStore.getState();
   const t = useT();
   const part = project.parts.find((p) => p.ref === selected);
   const [valEdit, setValEdit] = useState<{ ref: string; orig: string; draft: string } | null>(null);
@@ -97,7 +97,7 @@ function PartTab() {
             const def = getDef(p.type);
             return (
               <button key={p.ref} onClick={() => select(p.ref)} data-tip={def ? partDesc(def) : undefined}>
-                <b>{p.ref}</b><span>{def ? partName(def) : p.type}</span><em>{p.value}</em>
+                <b>{p.ref}{p.locked ? ' 🔒' : ''}</b><span>{def ? partName(def) : p.type}</span><em>{p.value}</em>
               </button>
             );
           })}
@@ -136,6 +136,15 @@ function PartTab() {
       </label>
       <div className="row wrap-row">
         <button
+          className={part.locked ? 'engaged' : ''}
+          onClick={() => toggleLockPart(part.ref)}
+          data-tip={t('tip.lock')}
+          aria-pressed={!!part.locked}
+        >
+          <Icon name={part.locked ? 'lock' : 'unlock'} size={14} />{part.locked ? t('part.unlock') : t('part.lock')}
+        </button>
+        <button
+          disabled={stage === 'pcb' && !!part.locked}
           onClick={() => (stage === 'sch' ? rotateSchPart(part.ref) : rotatePart(part.ref))}
           data-tip={t('tip.rotate')}
         >
@@ -224,7 +233,7 @@ function AddTab() {
 function NetsTab() {
   const project = useStore((s) => s.project);
   const highlightNet = useStore((s) => s.highlightNet);
-  const { commit, setHighlightNet } = useStore.getState();
+  const { commit, setHighlightNet, rerouteNet, clearNetTracks } = useStore.getState();
   const t = useT();
   const [newPins, setNewPins] = useState('');
   const [newName, setNewName] = useState('');
@@ -260,7 +269,9 @@ function NetsTab() {
       </datalist>
       <Html className="tip" html={t('nets.tip')} />
       {project.nets.length === 0 && <div className="empty">{t('nets.empty')}</div>}
-      {project.nets.map((n, i) => (
+      {project.nets.map((n, i) => {
+        const hasTracks = project.tracks.some((tr) => tr.net === n.name);
+        return (
         <div
           key={n.name + i}
           className={`net ${highlightNet === n.name ? 'active' : ''}`}
@@ -285,6 +296,14 @@ function NetsTab() {
                   <option key={w} value={w}>{w}mm</option>
                 ))}
               </select>
+              <button className="ghost small" data-tip={t('nets.reroute')} aria-label={t('nets.reroute')} onClick={() => rerouteNet(n.name)}>
+                <Icon name="route" size={13} />
+              </button>
+              {hasTracks && (
+                <button className="ghost small" data-tip={t('nets.clearTrack')} aria-label={t('nets.clearTrack')} onClick={() => clearNetTracks(n.name)}>
+                  <Icon name="clear" size={13} />
+                </button>
+              )}
               <button className="ghost small" data-tip={t('nets.delete')} aria-label={t('nets.delete')} onClick={() => setNets(project.nets.filter((_, j) => j !== i))}>
                 <Icon name="close" size={13} />
               </button>
@@ -321,7 +340,8 @@ function NetsTab() {
             />
           </div>
         </div>
-      ))}
+        );
+      })}
       <div className="section-label">{t('nets.new')}</div>
       <form className="new-net" onSubmit={addNet}>
         <input placeholder={t('nets.name')} value={newName} onChange={(e) => setNewName(e.target.value)} aria-label={t('nets.name')} />

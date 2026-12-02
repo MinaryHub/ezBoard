@@ -4,7 +4,7 @@ import type { AiSettings, ChatMessage, Part, Project, SchPos } from './types';
 import { layoutSchematic } from './lib/schematic';
 import { symbolFor } from './lib/symbols';
 import { autoPlace, findFreeSpot, GRID, snap } from './lib/geometry';
-import { autoRoute, type RouteResult } from './lib/router';
+import { autoRoute, routeSingleNet, type RouteResult } from './lib/router';
 import { PROVIDERS, type AiCircuit } from './lib/ai';
 import { buildFromCircuit } from './lib/build';
 import { forLocalStorage, loadKeys, saveKeys } from './lib/secureKeys';
@@ -66,6 +66,7 @@ export function sanitizeProject(raw: unknown): Project | null {
       y: Number.isFinite(Number(p.y)) ? Number(p.y) : 0,
       rot: Number.isFinite(Number(p.rot)) ? (((Math.round(Number(p.rot) / 90) * 90) % 360) + 360) % 360 : 0,
       note: typeof p.note === 'string' ? p.note : undefined,
+      locked: p.locked === true ? true : undefined,
     }));
   const nets = Array.isArray(r.nets)
     ? r.nets
@@ -156,12 +157,15 @@ interface State {
   nudgeSchPart: (ref: string, dx: number, dy: number) => void;
   updatePart: (ref: string, patch: Partial<Part>, record?: boolean) => void;
   rotatePart: (ref: string) => void;
+  toggleLockPart: (ref: string) => void;
   duplicatePart: (ref: string) => void;
   deletePart: (ref: string) => void;
   addPart: (part: Part) => void;
   applyCircuit: (c: AiCircuit) => void;
   runAutoPlace: () => void;
   runAutoRoute: () => RouteResult;
+  rerouteNet: (netName: string) => RouteResult;
+  clearNetTracks: (netName: string) => void;
   clearRoutes: () => void;
   setBoard: (w: number, h: number) => void;
   setPour: (on: boolean) => void;
@@ -236,6 +240,8 @@ export const useStore = create<State>((set, get) => ({
 
   movePart: (ref, x, y, record) => {
     const s = get();
+    const cur = s.project.parts.find((p) => p.ref === ref);
+    if (!cur || cur.locked) return;
     const parts = s.project.parts.map((p) => (p.ref === ref ? { ...p, x, y } : p));
     const next = dropTracksOf({ ...s.project, parts }, ref);
     if (record) s.commit(next); else set({ project: next, dirty: true });
@@ -243,7 +249,7 @@ export const useStore = create<State>((set, get) => ({
   nudgePart: (ref, dxSteps, dySteps) => {
     const s = get();
     const cur = s.project.parts.find((p) => p.ref === ref);
-    if (!cur) return;
+    if (!cur || cur.locked) return;
     s.movePart(ref, snap(cur.x + dxSteps * GRID), snap(cur.y + dySteps * GRID), true);
   },
   nudgeSchPart: (ref, dx, dy) => {
@@ -260,8 +266,19 @@ export const useStore = create<State>((set, get) => ({
   },
   rotatePart: (ref) => {
     const s = get();
+    const cur = s.project.parts.find((p) => p.ref === ref);
+    if (!cur || cur.locked) return;
     const parts = s.project.parts.map((p) => (p.ref === ref ? { ...p, rot: (p.rot + 90) % 360 } : p));
     s.commit(dropTracksOf({ ...s.project, parts }, ref));
+  },
+  toggleLockPart: (ref) => {
+    const s = get();
+    const cur = s.project.parts.find((p) => p.ref === ref);
+    if (!cur) return;
+    const nextLocked = !cur.locked;
+    const parts = s.project.parts.map((p) => (p.ref === ref ? (nextLocked ? { ...p, locked: true } : { ref: p.ref, type: p.type, value: p.value, x: p.x, y: p.y, rot: p.rot, note: p.note }) : p));
+    s.commit({ ...s.project, parts });
+    s.notify(t(nextLocked ? 'toast.locked' : 'toast.unlocked', { ref }));
   },
   duplicatePart: (ref) => {
     const s = get();
@@ -271,7 +288,7 @@ export const useStore = create<State>((set, get) => ({
     const prefix = def?.prefix ?? (ref.replace(/\d+$/, '') || 'U');
     const newRef = nextRef(s.project.parts, prefix);
     const spot = findFreeSpot(s.project, src, { x: src.x + GRID * 3, y: src.y + GRID * 2 });
-    const clone: Part = { ...src, ref: newRef, x: spot.x, y: spot.y };
+    const clone: Part = { ref: newRef, type: src.type, value: src.value, x: spot.x, y: spot.y, rot: src.rot, note: src.note };
     const parts = [...s.project.parts, clone];
     const baseSch = layoutSchematic(s.project.parts, s.project.nets, s.project.sch ?? {});
     const srcSch = baseSch[src.ref];
@@ -322,6 +339,24 @@ export const useStore = create<State>((set, get) => ({
     const next = { ...s.project, tracks: r.tracks, vias: r.vias };
     set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: r, dirty: true }));
     return r;
+  },
+  rerouteNet: (netName) => {
+    const s = get();
+    const r = routeSingleNet(s.project, netName);
+    const next = { ...s.project, tracks: r.tracks, vias: r.vias };
+    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: r, dirty: true }));
+    s.notify(r.failed.length ? t('toast.netRouteFail', { net: netName }) : t('toast.netRouted', { net: netName }));
+    return r;
+  },
+  clearNetTracks: (netName) => {
+    const s = get();
+    const next = {
+      ...s.project,
+      tracks: s.project.tracks.filter((tr) => tr.net !== netName),
+      vias: s.project.vias.filter((v) => v.net !== netName),
+    };
+    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: null, dirty: true }));
+    s.notify(t('toast.netCleared', { net: netName }));
   },
   clearRoutes: () => {
     set((cur) => ({ project: { ...cur.project, tracks: [], vias: [] }, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: null, dirty: true }));

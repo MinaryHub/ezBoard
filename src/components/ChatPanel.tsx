@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../store';
 import { askAi, isConnected, PROVIDERS, usesAccount } from '../lib/ai';
 import { getExamples } from '../lib/examples';
+import { detectMcu, firmwarePrompt, generateStarterFirmware } from '../lib/firmware';
 import { useLang, useT, type TKey } from '../i18n';
 import { renderMarkdown } from '../lib/markdown';
 import { circuitIssuesFromDraft, fixRequest } from '../lib/build';
@@ -30,7 +31,9 @@ const MessageItem = memo(function MessageItem({ m, onRetry, retryLabel }: { m: C
 export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSettings: () => void; onCircuit?: () => void }) {
   const messages = useStore((s) => s.messages);
   const settings = useStore((s) => s.settings);
-  const hasParts = useStore((s) => s.project.parts.length > 0);
+  const project = useStore((s) => s.project);
+  const hasParts = project.parts.length > 0;
+  const hasMcu = useMemo(() => !!detectMcu(project), [project]);
   const pendingPrompt = useStore((s) => s.pendingPrompt);
   const { pushMessage, applyCircuit, setSettings, clearChat, requestAiPrompt, notify } = useStore.getState();
   const lang = useLang((s) => s.lang);
@@ -163,6 +166,28 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
     }
   };
 
+  const requestFirmware = () => {
+    const cur = useStore.getState().project;
+    if (!detectMcu(cur)) return;
+    if (isConnected(useStore.getState().settings)) {
+      void send(firmwarePrompt(cur, lang));
+      return;
+    }
+    // API 키 없이 체험 중에도 로컬 핀 매핑 펌웨어 초안을 즉시 제공
+    pushMessage({ role: 'user', content: t('chat.firmware') });
+    pushMessage({ role: 'assistant', content: generateStarterFirmware(cur, lang) });
+  };
+
+  const handleListClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-code-copy]');
+    if (!btn) return;
+    const pre = btn.closest('.code-wrap')?.querySelector('pre');
+    if (!pre?.textContent) return;
+    void navigator.clipboard?.writeText(pre.textContent).then(() => {
+      notify(t('toast.codeCopied'));
+    });
+  };
+
   const retryAt = (idx: number) => {
     for (let j = idx - 1; j >= 0; j--) {
       if (messages[j].role === 'user') { void send(messages[j].content); return; }
@@ -216,7 +241,7 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
         )}
       </div>
 
-      <div className="chat-list" ref={listRef}>
+      <div className="chat-list" ref={listRef} onClick={handleListClick}>
         {messages.length === 0 && (
           <div className="welcome">
             <h3>{t('chat.welcome')}</h3>
@@ -254,11 +279,16 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
         )}
       </div>
 
-      {messages.length > 0 && hasParts && !busy && (
+      {hasParts && !busy && (
         <div className="chips quick">
           <button className="chip" onClick={() => send(t('chat.reviewPrompt'))} data-tip={t('tip.review')}>{t('chat.review')}</button>
           <button className="chip" onClick={() => send(t('chat.solderPrompt'))} data-tip={t('tip.solder')}>{t('chat.solder')}</button>
           <button className="chip" onClick={() => send(t('chat.howPrompt'))} data-tip={t('tip.how')}>{t('chat.how')}</button>
+          {hasMcu && (
+            <button className="chip" onClick={requestFirmware} data-tip={t('tip.firmware')}>
+              <Icon name="code" size={12} /> {t('chat.firmware')}
+            </button>
+          )}
         </div>
       )}
 
