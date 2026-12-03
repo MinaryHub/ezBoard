@@ -1,4 +1,4 @@
-// 앱 정보와 바깥 주소 (업데이트, 이슈·토론, 후원)
+// 앱 정보와 바깥 주소 (업데이트, 이슈·토론)
 import { Capacitor } from '@capacitor/core';
 
 export const APP_VERSION = __APP_VERSION__;
@@ -8,8 +8,6 @@ export const REPO_URL = `https://github.com/${REPO}`;
 /** 버그 신고·기능 제안 (GitHub Issues) 및 질문·토론 (GitHub Discussions) */
 export const ISSUES_URL = `${REPO_URL}/issues`;
 export const DISCUSSIONS_URL = `${REPO_URL}/discussions`;
-/** 후원 페이지 (Kreate의 "Support Kreate"와 같은 곳) */
-export const SPONSORS_URL = 'https://github.com/sponsors/MinaryHub';
 
 /** 현재 앱 버전과 환경 정보를 미리 채운 GitHub 새 이슈 작성 주소 */
 export function newIssueUrl(): string {

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useLang, useT } from '../i18n';
 import Icon from './Icon';
 import { renderMarkdown } from '../lib/markdown';
-import { APP_VERSION, DISCUSSIONS_URL, ISSUES_URL, REPO_URL, SPONSORS_URL, openExternal, platform } from '../lib/meta';
+import { APP_VERSION, DISCUSSIONS_URL, ISSUES_URL, openExternal, platform } from '../lib/meta';
 import { checkForUpdate, currentVersion, skipVersion, type UpdateInfo } from '../lib/update';
 import { checkNow, installNow, useAutoUpdate } from '../lib/autoupdate';
 
@@ -190,12 +190,9 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
           <div className="muted">{t('about.desc')}</div>
         </div>
       </div>
-      <p className="muted small">{t('about.sponsorText')}</p>
       <div className="modal-actions about-actions">
-        <button type="button" onClick={() => void openExternal(REPO_URL)}><Icon name="open" size={14} />{t('about.source')}</button>
         <button type="button" onClick={() => void openExternal(ISSUES_URL)}><Icon name="issue" size={14} />{t('about.issues')}</button>
         <button type="button" onClick={() => void openExternal(DISCUSSIONS_URL)}><Icon name="chat" size={14} />{t('about.discussions')}</button>
-        <button type="button" className="primary" onClick={() => void openExternal(SPONSORS_URL)}><Icon name="heart" size={14} />{t('help.sponsor')}</button>
       </div>
     </Modal>
   );
