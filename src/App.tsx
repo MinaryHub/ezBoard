@@ -11,7 +11,7 @@ import Icon, { type IconName } from './components/Icon';
 import { AboutDialog, UpdateDialog } from './components/HelpDialogs';
 import { autoCheck, type UpdateInfo } from './lib/update';
 import { initAutoUpdate, useAutoUpdate } from './lib/autoupdate';
-import { APP_VERSION, DISCUSSIONS_URL, SPONSORS_URL, newIssueUrl, openExternal } from './lib/meta';
+import { APP_VERSION, DISCUSSIONS_URL, newIssueUrl, openExternal } from './lib/meta';
 import { runDrc } from './lib/drc';
 import { autoRoute } from './lib/router';
 import { decodeProjectHash, encodeProjectHash } from './lib/projects';
@@ -295,7 +295,6 @@ export default function App() {
               <button role="menuitem" onClick={() => openDialog('update')}><Icon name="download" size={15} />{t('help.update')}{updateInfo && <span className="menu-badge">{updateInfo.version}</span>}</button>
               <button role="menuitem" onClick={() => { setHelpOpen(false); void openExternal(newIssueUrl()); }}><Icon name="issue" size={15} />{t('help.issues')}</button>
               <button role="menuitem" onClick={() => { setHelpOpen(false); void openExternal(DISCUSSIONS_URL); }}><Icon name="chat" size={15} />{t('help.discussions')}</button>
-              <button role="menuitem" onClick={() => { setHelpOpen(false); void openExternal(SPONSORS_URL); }}><Icon name="heart" size={15} />{t('help.sponsor')}</button>
               <div className="menu-sep" />
               <button role="menuitem" onClick={() => openDialog('about')}><Icon name="help" size={15} />{t('help.about')}<span className="menu-ver">v{APP_VERSION}</span></button>
             </div>
