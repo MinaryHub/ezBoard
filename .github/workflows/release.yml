@@ -1,7 +1,7 @@
 # v* 태그를 올리면 4개 플랫폼 설치 파일을 만들어 GitHub 릴리스로 자동 발행한다.
 # 릴리스 노트는 커밋·PR 기록으로 자동 생성(--generate-notes)되며, 발행 직후 앱 업데이트 알림과 MinaryHub 사이트에 반영된다.
 #
-# Android 서명에는 저장소 Secrets 4개가 필요하다 (없으면 Android만 건너뛴다):
+# Android 정식 서명(APK + Play Store AAB)에는 저장소 Secrets 4개가 필요하다 (없으면 디버그 서명 APK만 빌드한다):
 #   ANDROID_KEYSTORE_BASE64   base64 android/keystore/ezboard-release.jks
 #   ANDROID_KEYSTORE_PASSWORD keystore.properties의 storePassword
 #   ANDROID_KEY_ALIAS         keystore.properties의 keyAlias
@@ -77,20 +77,14 @@ jobs:
     env:
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
     steps:
-      - name: No signing key, skipping Android
-        if: env.HAS_KEYSTORE != 'true'
-        run: echo "::warning::ANDROID_KEYSTORE_BASE64 is not set, so no Android build was made."
       - uses: actions/checkout@v4
-        if: env.HAS_KEYSTORE == 'true'
         with:
           ref: ${{ env.TAG }}
       - uses: actions/setup-node@v4
-        if: env.HAS_KEYSTORE == 'true'
         with:
           node-version: 24
           cache: npm
       - uses: actions/setup-java@v4
-        if: env.HAS_KEYSTORE == 'true'
         with:
           distribution: temurin
           java-version: 21
@@ -105,22 +99,36 @@ jobs:
           mkdir -p android/keystore
           echo "$KEYSTORE" | base64 -d > android/keystore/ezboard-release.jks
           printf 'storeFile=../keystore/ezboard-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$STORE_PW" "$ALIAS" "$KEY_PW" > android/keystore.properties
-      - name: Build APK and AAB
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+      - name: Build signed APK and AAB (release keystore)
         if: env.HAS_KEYSTORE == 'true'
         run: |
           npm install --no-audit --no-fund
           npm run android:sync
           cd android && ./gradlew --no-daemon assembleRelease bundleRelease
+      - name: Build installable APK (debug signing fallback)
+        if: env.HAS_KEYSTORE != 'true'
+        run: |
+          echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; building debug-signed installable APK without Play Store AAB."
+          npm install --no-audit --no-fund
+          npm run android:sync
+          cd android && ./gradlew --no-daemon assembleDebug
       - name: Rename
-        if: env.HAS_KEYSTORE == 'true'
         run: |
           v=${TAG#v}
           mkdir -p out
-          cp android/app/build/outputs/apk/release/app-release.apk "out/ezBoard-$v-android.apk"
-          cp android/app/build/outputs/bundle/release/app-release.aab "out/ezBoard-$v-android-playstore.aab"
-          rm -f android/keystore/ezboard-release.jks android/keystore.properties
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk "out/ezBoard-$v-android.apk"
+            cp android/app/build/outputs/bundle/release/app-release.aab "out/ezBoard-$v-android-playstore.aab"
+            rm -f android/keystore/ezboard-release.jks android/keystore.properties
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk "out/ezBoard-$v-android.apk"
+          fi
       - uses: actions/upload-artifact@v4
-        if: env.HAS_KEYSTORE == 'true'
         with:
           name: android
           if-no-files-found: error
