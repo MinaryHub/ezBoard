@@ -401,6 +401,7 @@ function CheckTab({
 function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage?: (fmt: 'png' | 'svg') => void }) {
   const project = useStore((s) => s.project);
   const setBoard = useStore((s) => s.setBoard);
+  const fitBoardToParts = useStore((s) => s.fitBoardToParts);
   const notify = useStore((s) => s.notify);
   const lang = useLang((s) => s.lang);
   const t = useT();
@@ -440,6 +441,15 @@ function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage
             {pw}×{ph}
           </button>
         ))}
+        <button
+          type="button"
+          className="small"
+          disabled={!project.parts.length}
+          onClick={fitBoardToParts}
+          data-tip={t('tip.boardFit')}
+        >
+          <Icon name="fit" size={12} />{t('board.fitParts')}
+        </button>
         <span className={`tier-badge ${cheapOk ? 'ok' : 'over'}`}>{cheapOk ? t('order.cheapOk') : t('order.cheapOver')}</span>
       </div>
       <div className="tip">{t('order.sizeTip')}</div>

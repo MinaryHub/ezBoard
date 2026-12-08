@@ -75,6 +75,13 @@ export async function exportCanvasPng(svg: SVGSVGElement, fileName: string, bg: 
   }
 }
 
+export async function exportWebGlCanvasPng(canvas: HTMLCanvasElement, fileName: string): Promise<void> {
+  const png = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
+  });
+  await saveFile(png, fileName);
+}
+
 /** 1:1 실寸(mm) 검증용 SVG 파일 저장 */
 export async function exportTrueScaleSvg(project: Project, fileName: string): Promise<void> {
   const svg = renderTrueScaleSvg(project);

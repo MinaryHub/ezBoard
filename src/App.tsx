@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { sanitizeProject, useStore } from './store';
 import PcbCanvas from './components/PcbCanvas';
 import SchematicCanvas from './components/SchematicCanvas';
+import BoardSizeControl from './components/BoardSizeControl';
 import ChatPanel from './components/ChatPanel';
 import SidePanel, { type Tab } from './components/SidePanel';
 import SettingsModal from './components/SettingsModal';
@@ -16,8 +17,33 @@ import { runDrc } from './lib/drc';
 import { autoRoute } from './lib/router';
 import { decodeProjectHash, encodeProjectHash } from './lib/projects';
 import { saveFile } from './lib/platform';
-import { exportCanvasPng, exportCanvasSvg } from './lib/exportImage';
+import { exportCanvasPng, exportCanvasSvg, exportWebGlCanvasPng } from './lib/exportImage';
+import { renderPcbSvg } from './lib/renderSvg';
 import { useLang, useT, type TKey } from './i18n';
+
+const Pcb3DView = lazy(() => import('./components/Pcb3DView'));
+
+class Pcb3DErrorBoundary extends Component<{ fallbackLabel: string; onBack: () => void; backLabel: string; children: ReactNode }, { error: string | null }> {
+  state: { error: string | null } = { error: null };
+  static getDerivedStateFromError(err: unknown) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+  componentDidCatch(err: unknown) {
+    console.error('[ezBoard 3D] Render error:', err);
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="canvas-empty" style={{ pointerEvents: 'auto' }}>
+          <div>{this.props.fallbackLabel}</div>
+          <div className="muted small">{this.state.error}</div>
+          <button type="button" onClick={this.props.onBack}>{this.props.backLabel}</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 type StepKey = 'circuit' | 'place' | 'route' | 'check' | 'order';
 
@@ -69,6 +95,7 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const auto = useAutoUpdate((s) => s.state);
   const helpRef = useRef<HTMLDivElement>(null);
+  const boardWidthRef = useRef<HTMLInputElement>(null);
 
   // 시작하고 잠시 뒤, 하루에 한 번 조용히 새 버전을 확인한다
   useEffect(() => {
@@ -138,15 +165,27 @@ export default function App() {
   };
 
   const handleExportImage = async (fmt: 'png' | 'svg') => {
-    const svg = document.querySelector<SVGSVGElement>('.stage .canvas-wrap svg');
-    if (!svg) return;
     const base = (project.name || 'ezboard').replace(/[\\/:*?"<>|\s]+/g, '_') || 'ezboard';
-    const suffix = stage === 'sch' ? 'schematic' : view === 'real' ? `pcb_${realSide}` : 'pcb';
+    const is3d = stage === 'pcb' && view === 'real';
+    const suffix = stage === 'sch' ? 'schematic' : is3d ? (fmt === 'png' ? 'pcb_3d' : `pcb_${realSide}`) : 'pcb';
     const fileName = `${base}_${suffix}.${fmt}`;
     const bg = stage === 'sch' ? '#f7f5ee' : appearance === 'light' ? '#e4e6ea' : '#1c1c1e';
     try {
-      if (fmt === 'png') await exportCanvasPng(svg, fileName, bg);
-      else await exportCanvasSvg(svg, fileName, bg);
+      if (is3d) {
+        if (fmt === 'png') {
+          const canvas = document.querySelector<HTMLCanvasElement>('.stage .canvas-wrap canvas');
+          if (!canvas) return;
+          await exportWebGlCanvasPng(canvas, fileName);
+        } else {
+          const markup = renderPcbSvg(project, { mode: 'real', side: realSide });
+          await saveFile(new Blob([markup], { type: 'image/svg+xml;charset=utf-8' }), fileName);
+        }
+      } else {
+        const svg = document.querySelector<SVGSVGElement>('.stage .canvas-wrap svg');
+        if (!svg) return;
+        if (fmt === 'png') await exportCanvasPng(svg, fileName, bg);
+        else await exportCanvasSvg(svg, fileName, bg);
+      }
       st.notify(t('toast.imgSaved', { name: fileName }));
     } catch (e) {
       st.notify(t('toast.saveFail', { msg: (e as Error).message }));
@@ -385,6 +424,12 @@ export default function App() {
               </div>
               <div className="rgroup">
                 <div className="rgroup-items">
+                  <BoardSizeControl widthInputRef={boardWidthRef} />
+                </div>
+                <div className="rgroup-cap">{t('rib.board')}</div>
+              </div>
+              <div className="rgroup">
+                <div className="rgroup-items">
                   {L({ k: 'top', color: '#d9483b', label: 'tb.top', tip: 'tip.top' })}
                   {L({ k: 'bottom', color: '#3b7dd9', label: 'tb.bottom', tip: 'tip.bottom' })}
                   {L({ k: 'silk', color: '#c9ccd2', label: 'tb.silk', tip: 'tip.silk' })}
@@ -404,7 +449,17 @@ export default function App() {
         <div className="splitter desktop-only" role="separator" aria-orientation="vertical" onPointerDown={(e) => startResize('chat', e)} />
         <section className="stage">
           <div className={`canvas-wrap ${stage === 'sch' ? 'paper' : ''}`}>
-            {stage === 'sch' ? <SchematicCanvas /> : <PcbCanvas issues={issues} />}
+            {stage === 'sch' ? (
+              <SchematicCanvas />
+            ) : realView ? (
+              <Pcb3DErrorBoundary fallbackLabel={t('pcb3d.noWebgl')} backLabel={t('rb.edit')} onBack={() => st.setView('edit')}>
+                <Suspense fallback={<div className="canvas-empty">{t('pcb3d.loading')}</div>}>
+                  <Pcb3DView />
+                </Suspense>
+              </Pcb3DErrorBoundary>
+            ) : (
+              <PcbCanvas issues={issues} />
+            )}
             {project.parts.length > 0 && (
               <div className="vp-overlay">
                 <div className="l1">{stage === 'sch' ? t('vp.sch') : realView ? (realSide === 'bottom' ? t('vp.pcbRealBack') : t('vp.pcbReal')) : t('vp.pcbEdit')}</div>
@@ -436,10 +491,8 @@ export default function App() {
                 <span><i style={{ background: '#facc15' }} />{t('legend.unrouted')}</span>
               </div>
             ) : (
-              <div className="legend">
-                <span><i style={{ background: '#2c8a50' }} />{realSide === 'bottom' ? t('legend.bottomTrack') : t('legend.topTrack')}</span>
-                <span><i style={{ background: '#d9b44a' }} />PAD</span>
-                <span><i style={{ background: '#facc15' }} />{t('legend.unrouted')}</span>
+              <div className="legend legend-3d">
+                <span>{t('pcb3d.hint')}</span>
               </div>
             )}
           </div>
@@ -517,7 +570,21 @@ export default function App() {
         {project.parts.length > 0 && (
           <span className="status-sum">
             <span>{t('sb.parts', { n: project.parts.length })}</span>
-            <span className="num">{project.board.width}×{project.board.height} mm</span>
+            <button
+              type="button"
+              className="size-chip num"
+              data-tip={t('tip.boardStatusEdit')}
+              onClick={() => {
+                st.setStage('pcb');
+                setPane('stage');
+                requestAnimationFrame(() => {
+                  boardWidthRef.current?.focus();
+                  boardWidthRef.current?.select();
+                });
+              }}
+            >
+              {project.board.width}×{project.board.height} mm
+            </button>
             {errorCount ? (
               <button type="button" className="bad-btn" onClick={() => { setTab('check'); setSideOpen(true); setPane('side'); }}>
                 {t('sb.errors', { n: errorCount })}

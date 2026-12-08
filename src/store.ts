@@ -11,6 +11,7 @@ import { forLocalStorage, loadKeys, saveKeys } from './lib/secureKeys';
 import { connectPins, disconnectPin, type PinId } from './lib/connect';
 import { hitsHole, mountingHoles } from './lib/features';
 import { getDef, nextRef, partBox } from './lib/library';
+import { computeFitBoard } from './lib/pcb3dHelpers';
 
 const emptyProject = (): Project => ({ name: t('app.newProject'), board: { width: 50, height: 40 }, parts: [], nets: [], tracks: [], vias: [], pour: true });
 
@@ -168,6 +169,7 @@ interface State {
   clearNetTracks: (netName: string) => void;
   clearRoutes: () => void;
   setBoard: (w: number, h: number) => void;
+  fitBoardToParts: () => void;
   setPour: (on: boolean) => void;
   setHoles: (on: boolean) => void;
   setName: (name: string) => void;
@@ -362,9 +364,67 @@ export const useStore = create<State>((set, get) => ({
     set((cur) => ({ project: { ...cur.project, tracks: [], vias: [] }, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: null, dirty: true }));
   },
   setBoard: (width, height) => {
+    const s = get();
     const w = Math.min(200, Math.max(10, Number.isFinite(width) ? Math.round(width) : 50));
     const h = Math.min(200, Math.max(10, Number.isFinite(height) ? Math.round(height) : 40));
-    set((cur) => ({ project: { ...cur.project, board: { width: w, height: h }, tracks: [], vias: [] }, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: null, dirty: true }));
+    if (w === s.project.board.width && h === s.project.board.height) return;
+    const hadTracks = s.project.tracks.length > 0 || s.project.vias.length > 0;
+    const margin = 0.4;
+    const copperFits = !s.project.holes
+      && s.project.tracks.every((tr) => tr.points.every(([x, y]) => x >= margin && y >= margin && x <= w - margin && y <= h - margin))
+      && s.project.vias.every((v) => v.x >= margin && v.y >= margin && v.x <= w - margin && v.y <= h - margin);
+    const keepCopper = hadTracks && copperFits;
+    set((cur) => ({
+      project: {
+        ...cur.project,
+        board: { width: w, height: h },
+        tracks: keepCopper ? cur.project.tracks : [],
+        vias: keepCopper ? cur.project.vias : [],
+      },
+      past: [...cur.past.slice(-50), cur.project],
+      future: [],
+      lastRoute: keepCopper ? cur.lastRoute : null,
+      dirty: true,
+    }));
+    get().notify(t(hadTracks && !keepCopper ? 'toast.boardResizedReroute' : 'toast.boardResized', { w, h }));
+  },
+  fitBoardToParts: () => {
+    const s = get();
+    const { width: w, height: h, dx, dy } = computeFitBoard(s.project);
+    const shiftedParts = s.project.parts.map((p) => ({
+      ...p,
+      x: Math.round((p.x + dx) * 1000) / 1000,
+      y: Math.round((p.y + dy) * 1000) / 1000,
+    }));
+    const shiftedTracks = s.project.tracks.map((tr) => ({
+      ...tr,
+      points: tr.points.map(([x, y]): [number, number] => [Math.round((x + dx) * 1000) / 1000, Math.round((y + dy) * 1000) / 1000]),
+    }));
+    const shiftedVias = s.project.vias.map((v) => ({
+      ...v,
+      x: Math.round((v.x + dx) * 1000) / 1000,
+      y: Math.round((v.y + dy) * 1000) / 1000,
+    }));
+    const margin = 0.4;
+    const hadTracks = shiftedTracks.length > 0 || shiftedVias.length > 0;
+    const copperFits = !s.project.holes
+      && shiftedTracks.every((tr) => tr.points.every(([x, y]) => x >= margin && y >= margin && x <= w - margin && y <= h - margin))
+      && shiftedVias.every((v) => v.x >= margin && v.y >= margin && v.x <= w - margin && v.y <= h - margin);
+    const keepCopper = hadTracks && copperFits;
+    set((cur) => ({
+      project: {
+        ...cur.project,
+        board: { width: w, height: h },
+        parts: shiftedParts,
+        tracks: keepCopper ? shiftedTracks : [],
+        vias: keepCopper ? shiftedVias : [],
+      },
+      past: [...cur.past.slice(-50), cur.project],
+      future: [],
+      lastRoute: keepCopper ? cur.lastRoute : null,
+      dirty: true,
+    }));
+    get().notify(t(hadTracks && !keepCopper ? 'toast.boardResizedReroute' : 'toast.boardResized', { w, h }));
   },
   setPour: (on) => { const s = get(); s.commit({ ...s.project, pour: on }); },
   setHoles: (on) => {

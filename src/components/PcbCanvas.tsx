@@ -18,7 +18,8 @@ import CanvasHud from './CanvasHud';
 type Drag =
   | { kind: 'part'; ref: string; dx: number; dy: number; x: number; y: number }
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
-  | { kind: 'wire'; from: PlacedPad; x: number; y: number; sx: number; sy: number };
+  | { kind: 'wire'; from: PlacedPad; x: number; y: number; sx: number; sy: number }
+  | { kind: 'resize'; edge: 'e' | 's' | 'se'; w: number; h: number };
 
 /** 패드를 놓을 때 인정하는 거리 (mm, 패드 크기에 더함) */
 const PAD_SNAP = 0.8;
@@ -33,7 +34,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   const realSide = useStore((s) => s.realSide);
   const show = useStore((s) => s.showLayer);
   const lastRoute = useStore((s) => s.lastRoute);
-  const { select, setHighlightNet, movePart, nudgePart, rotatePart, toggleLockPart, duplicatePart, deletePart, toggleRealSide, undo, redo, connectSchPins, disconnectSchPin } = useStore.getState();
+  const { select, setHighlightNet, movePart, nudgePart, rotatePart, toggleLockPart, duplicatePart, deletePart, toggleRealSide, setBoard, undo, redo, connectSchPins, disconnectSchPin } = useStore.getState();
 
   const svgRef = useRef<SVGSVGElement>(null);
   const tr = useT();
@@ -139,6 +140,15 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
 
   const onPointerMove = (e: React.PointerEvent) => {
     if (!drag) return;
+    if (drag.kind === 'resize') {
+      const p = toBoard(e);
+      const step = e.shiftKey ? 5 : 1;
+      const clampDim = (v: number) => Math.min(200, Math.max(10, Math.round(v / step) * step));
+      const nw = drag.edge === 's' ? drag.w : clampDim(p.x);
+      const nh = drag.edge === 'e' ? drag.h : clampDim(p.y);
+      if (nw !== drag.w || nh !== drag.h) setDrag({ ...drag, w: nw, h: nh });
+      return;
+    }
     if (drag.kind === 'wire') {
       const p = toBoard(e);
       setDrag({ ...drag, x: p.x, y: p.y });
@@ -172,7 +182,9 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   const wireTarget = drag?.kind === 'wire' ? padAt(drag.x, drag.y, drag.from) : null;
 
   const onPointerUp = (e: React.PointerEvent) => {
-    if (drag?.kind === 'wire') {
+    if (drag?.kind === 'resize') {
+      if (drag.w !== board.width || drag.h !== board.height) setBoard(drag.w, drag.h);
+    } else if (drag?.kind === 'wire') {
       const t = padAt(drag.x, drag.y, drag.from);
       if (t) connectSchPins({ ref: drag.from.ref, name: drag.from.pin }, { ref: t.ref, name: t.pin });
       // 끌지 않고 눌렀다 떼면(탭) 패드 메뉴 — 터치 화면에서 연결 끊기
@@ -458,10 +470,72 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       ))}
       </g>
 
+      {/* 보드 크기 드래그 조절 핸들 (편집 보기) */}
+      {!real && (() => {
+        const dispW = drag?.kind === 'resize' ? drag.w : board.width;
+        const dispH = drag?.kind === 'resize' ? drag.h : board.height;
+        const hs = Math.min(2.6, Math.max(1.1, vb.w * 0.018));
+        const startEdge = (edge: 'e' | 's' | 'se') => (e: React.PointerEvent) => {
+          e.stopPropagation();
+          if (e.button !== 0) return;
+          svgRef.current?.setPointerCapture?.(e.pointerId);
+          setMenu(null);
+          setDrag({ kind: 'resize', edge, w: board.width, h: board.height });
+        };
+        return (
+          <g>
+            {drag?.kind === 'resize' && (
+              <g pointerEvents="none">
+                <rect
+                  x={0}
+                  y={0}
+                  width={dispW}
+                  height={dispH}
+                  fill="rgba(255, 158, 41, 0.08)"
+                  stroke="#ff9e29"
+                  strokeWidth={Math.max(0.22, vb.w * 0.003)}
+                  strokeDasharray="1.1 0.7"
+                />
+                <text x={dispW + hs * 0.9} y={dispH + hs * 1.4} className="dim-label resize-dim" textAnchor="start" fontSize={Math.max(1.6, vb.w * 0.022)}>
+                  {dispW} × {dispH} mm
+                </text>
+              </g>
+            )}
+            {/* 오른쪽 변 리사이즈 핸들 */}
+            <g className="board-resize-handle ew" onPointerDown={startEdge('e')}>
+              <title>{tr('canvas.resizeW')}</title>
+              <rect x={dispW - hs * 0.75} y={hs} width={hs * 1.5} height={Math.max(2, dispH - hs * 2)} fill="transparent" />
+              <rect className="grip" x={dispW - hs * 0.22} y={dispH / 2 - hs * 1.4} width={hs * 0.44} height={hs * 2.8} rx={hs * 0.22} />
+            </g>
+            {/* 아래쪽 변 리사이즈 핸들 */}
+            <g className="board-resize-handle ns" onPointerDown={startEdge('s')}>
+              <title>{tr('canvas.resizeH')}</title>
+              <rect x={hs} y={dispH - hs * 0.75} width={Math.max(2, dispW - hs * 2)} height={hs * 1.5} fill="transparent" />
+              <rect className="grip" x={dispW / 2 - hs * 1.4} y={dispH - hs * 0.22} width={hs * 2.8} height={hs * 0.44} rx={hs * 0.22} />
+            </g>
+            {/* 우하단 모서리 리사이즈 핸들 */}
+            <g className="board-resize-handle nwse" onPointerDown={startEdge('se')}>
+              <title>{tr('canvas.resizeCorner')}</title>
+              <rect x={dispW - hs} y={dispH - hs} width={hs * 2} height={hs * 2} fill="transparent" />
+              <rect className="grip corner" x={dispW - hs * 0.55} y={dispH - hs * 0.55} width={hs * 1.1} height={hs * 1.1} rx={hs * 0.22} />
+            </g>
+          </g>
+        );
+      })()}
+
       {/* 치수 표시 */}
-      <text x={board.width / 2} y={-1.6} className="dim-label" textAnchor="middle" fontSize={1.6}>{board.width} mm</text>
-      <text x={-1.6} y={board.height / 2} className="dim-label" textAnchor="middle" fontSize={1.6} transform={`rotate(-90 ${-1.6} ${board.height / 2})`}>{board.height} mm</text>
-      {hoverNet && <text x={board.width} y={board.height + 3} className="dim-label" textAnchor="end" fontSize={1.6}>{tr('canvas.net', { net: hoverNet })}</text>}
+      {(() => {
+        const dispW = drag?.kind === 'resize' ? drag.w : board.width;
+        const dispH = drag?.kind === 'resize' ? drag.h : board.height;
+        const resizing = drag?.kind === 'resize';
+        return (
+          <>
+            <text x={dispW / 2} y={-1.6} className={`dim-label ${resizing ? 'resize-dim' : ''}`} textAnchor="middle" fontSize={1.6}>{dispW} mm</text>
+            <text x={-1.6} y={dispH / 2} className={`dim-label ${resizing ? 'resize-dim' : ''}`} textAnchor="middle" fontSize={1.6} transform={`rotate(-90 ${-1.6} ${dispH / 2})`}>{dispH} mm</text>
+            {hoverNet && <text x={dispW} y={dispH + 3} className="dim-label" textAnchor="end" fontSize={1.6}>{tr('canvas.net', { net: hoverNet })}</text>}
+          </>
+        );
+      })()}
     </svg>
     <CanvasHud
       zoomPct={zoomPct}
