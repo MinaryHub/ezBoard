@@ -658,6 +658,63 @@ test('v1.8: buildZip bundles Gerbers, BOM, KiCad .kicad_pcb, 1:1 SVG, and schema
   assert.ok(zip.file('project.ezboard.json'));
 });
 
+// ── 3D 실물 시각화 헬퍼 & 보드 크기 편집 테스트 ──
+import { computeFitBoard, parseLedColor, parseResistanceOhms, resistorColorBands } from '../src/lib/pcb3dHelpers';
+import { useStore } from '../src/store';
 
+test('3D helpers: resistor resistance parsing, 4-band color codes, and LED color extraction', () => {
+  assert.equal(parseResistanceOhms('330Ω'), 330);
+  assert.equal(parseResistanceOhms('4.7kΩ'), 4700);
+  assert.equal(parseResistanceOhms('4k7'), 4700);
+  assert.equal(parseResistanceOhms('1M'), 1_000_000);
+  assert.equal(parseResistanceOhms('2R2'), 2.2);
 
+  // 330Ω -> orange, orange, brown, gold
+  const b330 = resistorColorBands('330Ω');
+  assert.equal(b330[0], '#ea6c15');
+  assert.equal(b330[1], '#ea6c15');
+  assert.equal(b330[2], '#7c3f1c');
+  assert.equal(b330[3], '#d4af37');
 
+  // 10kΩ -> brown, black, orange, gold
+  const b10k = resistorColorBands('10kΩ');
+  assert.equal(b10k[0], '#7c3f1c');
+  assert.equal(b10k[1], '#1b1b1b');
+  assert.equal(b10k[2], '#ea6c15');
+
+  assert.equal(parseLedColor('초록').body, '#22c55e');
+  assert.equal(parseLedColor('Blue').body, '#3b82f6');
+  assert.equal(parseLedColor('노랑').body, '#eab308');
+  assert.equal(parseLedColor('빨강').body, '#ef4444');
+});
+
+test('board resizing: preserves tracks when enlarging without holes, clears when shrinking past copper, and fits cleanly to parts', () => {
+  const { project } = buildFromCircuit(blank({ pour: true, holes: false }), EXAMPLES[0].circuit);
+  const origTracks = project.tracks.length;
+  assert.ok(origTracks > 0);
+
+  useStore.getState().loadProject(project);
+  // 보드 확대 (구멍 없음): 기존 배선 유지
+  useStore.getState().setBoard(project.board.width + 20, project.board.height + 15);
+  assert.deepEqual(useStore.getState().project.board, {
+    width: project.board.width + 20,
+    height: project.board.height + 15,
+  });
+  assert.equal(useStore.getState().project.tracks.length, origTracks);
+
+  // 부품 맞춤: 모든 부품이 새 보드 안에 들어와야 함
+  const fit = computeFitBoard(useStore.getState().project);
+  assert.ok(fit.width >= 15 && fit.width <= 200);
+  assert.ok(fit.height >= 15 && fit.height <= 200);
+  useStore.getState().fitBoardToParts();
+  const fitted = useStore.getState().project;
+  for (const p of fitted.parts) {
+    const b = partBox(p);
+    assert.ok(b.x1 >= 0 && b.y1 >= 0 && b.x2 <= fitted.board.width && b.y2 <= fitted.board.height, `${p.ref} must sit inside fitted board`);
+  }
+
+  // 극단적 축소 (배선 영역 침범): 배선 정리
+  useStore.getState().setBoard(12, 12);
+  assert.deepEqual(useStore.getState().project.board, { width: 12, height: 12 });
+  assert.equal(useStore.getState().project.tracks.length, 0);
+});

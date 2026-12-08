@@ -559,5 +559,95 @@ code, kbd {
 .lib-open b { font-size: 12.5px; font-weight: 600; }
 .lib-open span { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
 
+/* ── 3D 실물 PCB 뷰어 & HUD ── */
+.pcb3d-host {
+  width: 100%; height: 100%; position: relative; overflow: hidden;
+  touch-action: none; user-select: none;
+}
+.pcb3d-canvas { outline: none; cursor: grab; }
+.pcb3d-canvas:active { cursor: grabbing; }
+.pcb3d-hud {
+  position: absolute; right: 12px; top: 10px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px;
+  background: color-mix(in srgb, var(--raised) 92%, transparent);
+  border: 1px solid var(--border-strong); border-radius: 6px; box-shadow: 0 4px 16px #0005;
+}
+.pcb3d-seg { display: inline-flex; align-items: center; gap: 2px; }
+.pcb3d-sep { width: 1px; height: 14px; background: var(--border-strong); }
+.pcb3d-masks { display: inline-flex; align-items: center; gap: 5px; padding: 0 2px; }
+.mask-dot {
+  width: 14px; height: 14px; min-width: 14px; padding: 0; border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.25); box-shadow: inset 0 1px 2px #0004;
+}
+:root[data-appearance='light'] .mask-dot { border-color: rgba(0, 0, 0, 0.22); }
+.mask-dot:hover:not(:disabled) { transform: scale(1.12); background: unset; }
+.mask-dot.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-wash); }
+.pcb3d-hover-pill {
+  position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 6;
+  pointer-events: none; display: inline-flex; align-items: baseline; gap: 6px;
+  padding: 4px 10px; border-radius: 999px; font-size: 11.5px;
+  background: color-mix(in srgb, var(--raised) 94%, transparent);
+  border: 1px solid var(--border-strong); box-shadow: 0 4px 14px #0005;
+}
+.pcb3d-hover-pill b { font-family: var(--mono); color: var(--accent); }
+.pcb3d-hover-pill span { color: var(--text); }
+.pcb3d-hover-pill em { font-style: normal; font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+.legend.legend-3d {
+  bottom: 12px; padding: 3px 9px; border-radius: 6px;
+  background: color-mix(in srgb, var(--raised) 84%, transparent);
+  border: 1px solid var(--border); color: var(--text-dim);
+}
+
+/* ── PCB 리본 보드 크기 편집기 & 팝오버 ── */
+.bsize-wrap {
+  display: flex; flex-direction: column; justify-content: center; gap: 4px;
+  height: 50px; padding: 0 4px;
+}
+.bsize-inputs { display: inline-flex; align-items: center; gap: 3px; }
+.bsize-field {
+  display: inline-flex; align-items: center; gap: 3px;
+  background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 0 4px 0 5px; height: 22px;
+}
+.bsize-field:focus-within { border-color: var(--accent); }
+.bsize-field span { font-size: 10px; font-weight: 600; color: var(--text-faint); font-family: var(--mono); }
+.bsize-field input {
+  width: 40px; height: 20px; padding: 0 2px; background: transparent; border: none;
+  font-size: 11.5px; text-align: right;
+}
+.bsize-field input::-webkit-inner-spin-button { opacity: 0.5; }
+.bsize-x, .bsize-unit { font-size: 10.5px; color: var(--text-faint); font-family: var(--mono); }
+.bsize-actions { display: inline-flex; align-items: center; gap: 2px; }
+.bsize-actions button { height: 20px; font-size: 10.5px; padding: 0 5px; gap: 3px; color: var(--text-dim); }
+.bsize-actions button:hover:not(:disabled) { color: var(--text); }
+.bsize-pop {
+  position: fixed; z-index: 45; width: 228px; padding: 10px 12px;
+  background: var(--raised); border: 1px solid var(--border-strong); border-radius: var(--radius-card);
+  box-shadow: 0 12px 32px #0009;
+}
+.bsize-pop-title { font-weight: 600; font-size: 11.5px; margin-bottom: 8px; color: var(--text); }
+.bsize-preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.bsize-preset-grid button { width: 100%; height: 24px; }
+.bsize-pop-foot { margin-top: 8px; display: flex; }
+.bsize-pop-foot .tier-badge { margin-left: 0; }
+.bsize-pop-hint { margin-top: 8px; font-size: 11px; color: var(--text-faint); line-height: 1.45; }
+
+/* ── 2D PCB 캔버스 보드 리사이즈 핸들 ── */
+.board-resize-handle.ew { cursor: ew-resize; }
+.board-resize-handle.ns { cursor: ns-resize; }
+.board-resize-handle.nwse { cursor: nwse-resize; }
+.board-resize-handle .grip { fill: #e5c07b; opacity: 0.45; transition: opacity .12s, fill .12s; }
+.board-resize-handle .grip.corner { fill: #ff9e29; opacity: 0.72; }
+.board-resize-handle:hover .grip { fill: #ff9e29; opacity: 1; }
+.dim-label.resize-dim { fill: var(--accent); font-weight: 600; }
+
+/* 상태 막대 클릭 가능한 보드 크기 칩 */
+.status-sum .size-chip {
+  height: 18px; padding: 0 6px; font-size: 11px; border-radius: 3px;
+  color: var(--text); background: var(--raised); border: 1px solid var(--border);
+}
+.status-sum .size-chip:hover { border-color: var(--accent); color: var(--accent); }
+
+
 
 

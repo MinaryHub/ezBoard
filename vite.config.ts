@@ -10,4 +10,11 @@ export default defineConfig({
   plugins: [react()],
   // 앱 버전: 업데이트 확인과 문의하기에 쓴다 (package.json 한 곳에서만 정한다)
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },
+  optimizeDeps: {
+    include: [
+      'three',
+      'three/examples/jsm/controls/OrbitControls.js',
+      'three/examples/jsm/environments/RoomEnvironment.js',
+    ],
+  },
 })
