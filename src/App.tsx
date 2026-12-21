@@ -66,6 +66,7 @@ export default function App() {
   const view = useStore((s) => s.view);
   const realSide = useStore((s) => s.realSide);
   const stage = useStore((s) => s.stage);
+  const tool = useStore((s) => s.tool);
   const show = useStore((s) => s.showLayer);
   const appearance = useStore((s) => s.appearance);
   const dirty = useStore((s) => s.dirty);
@@ -210,12 +211,27 @@ export default function App() {
       .catch((e) => useStore.getState().notify(t('toast.saveFail', { msg: e.message })));
   }, [t]);
 
-  // Ctrl/Cmd+S 저장 단축키
+  // 전역 키보드 단축키: Ctrl/Cmd+S 저장, Ctrl/Cmd+Z/Y 되돌리기·다시 실행
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 's') {
         e.preventDefault();
         saveProject();
+        return;
+      }
+      if (document.querySelector('.modal-bg')) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      if (key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) useStore.getState().redo();
+        else useStore.getState().undo();
+      } else if (key === 'y') {
+        e.preventDefault();
+        useStore.getState().redo();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -364,6 +380,14 @@ export default function App() {
         >
           <Icon name="panelRight" size={15} />
         </button>
+        <button
+          className="ghost"
+          onClick={() => st.setAppearance(appearance === 'dark' ? 'light' : 'dark')}
+          data-tip={t('tip.themeToggle')}
+          aria-label={t('tip.themeToggle')}
+        >
+          <Icon name={appearance === 'dark' ? 'sun' : 'moon'} size={15} />
+        </button>
         <button className="ghost" onClick={() => setLang(lang === 'ko' ? 'en' : 'ko')} data-tip={t('tip.lang')} aria-label={t('tip.lang')}><Icon name="globe" size={15} /><span className="lbl">{lang === 'ko' ? 'EN' : '한국어'}</span></button>
         <button className="ghost" onClick={() => setSettingsOpen(true)} data-tip={t('tip.settings')} aria-label={t('tip.settings')}><Icon name="settings" size={15} /></button>
         <input ref={fileRef} type="file" accept=".json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) openFile(f); e.target.value = ''; }} />
@@ -411,6 +435,7 @@ export default function App() {
                   {R({ icon: 'place', label: 'rb.autoPlace', tip: 'tip.autoPlace', disabled: !project.parts.length, onClick: () => { st.runAutoPlace(); st.notify(t('toast.placed')); } })}
                   {R({ icon: 'route', label: 'rb.autoRoute', tip: 'tip.autoRoute', disabled: !project.nets.length, onClick: runRoute, primary: !status.route && project.nets.length > 0 })}
                   {R({ icon: 'clear', label: 'rb.clear', tip: 'tip.clearRoutes', disabled: !project.tracks.length, onClick: st.clearRoutes })}
+                  {!realView && R({ icon: 'ruler', label: 'rb.ruler', tip: 'tip.ruler', engaged: tool === 'ruler', onClick: st.toggleRuler })}
                 </div>
                 <div className="rgroup-cap">{t('rib.tools')}</div>
               </div>
@@ -507,6 +532,11 @@ export default function App() {
             onAskAiFix={handleAskAiFix}
             onAutoFixLayout={handleAutoFixLayout}
             onExportImage={(fmt) => void handleExportImage(fmt)}
+            onLocatePart={(ref, isLayout) => {
+              if (isLayout) st.setStage('pcb');
+              setPane('stage');
+              requestAnimationFrame(() => st.locatePart(ref));
+            }}
           />
         </div>
         <nav className="mobile-nav">
@@ -541,6 +571,8 @@ export default function App() {
               <div className="keys-pop-title">{t('keys.title')}</div>
               <div className="keys-grid">
                 <kbd>R</kbd><span>{t('keys.rotate')}</span>
+                <kbd>M</kbd><span>{t('keys.ruler')}</span>
+                <kbd>Shift+Drag</kbd><span>{t('keys.multi')}</span>
                 <kbd>Ctrl+D</kbd><span>{t('keys.duplicate')}</span>
                 <kbd>Del</kbd><span>{t('keys.delete')}</span>
                 <kbd>←↑↓→</kbd><span>{t('keys.nudge')}</span>

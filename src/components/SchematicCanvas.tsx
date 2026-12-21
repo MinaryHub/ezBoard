@@ -62,7 +62,7 @@ export default function SchematicCanvas() {
   const project = useStore((s) => s.project);
   const selected = useStore((s) => s.selected);
   const hoverNet = useStore((s) => s.highlightNet);
-  const { select, setHighlightNet, moveSchPart, nudgeSchPart, rotateSchPart, duplicatePart, deletePart, undo, redo, connectSchPins, disconnectSchPin } = useStore.getState();
+  const { select, setHighlightNet, moveSchPart, nudgeSchPart, rotateSchPart, duplicatePart, deletePart, connectSchPins, disconnectSchPin } = useStore.getState();
   const svgRef = useRef<SVGSVGElement>(null);
   const tr = useT();
   const [vb, setVb] = useState({ x: -40, y: -30, w: 80, h: 60 });
@@ -74,12 +74,22 @@ export default function SchematicCanvas() {
     | null
   >(null);
   const [menu, setMenu] = useState<{ x: number; y: number; pin: AbsPin } | null>(null);
+  const [pulseRef, setPulseRef] = useState<string | null>(null);
+  const vbRef = useRef(vb);
+  vbRef.current = vb;
+  const animRef = useRef<number>(0);
 
   const basePos = useMemo(() => layoutSchematic(project.parts, project.nets, project.sch ?? {}), [project.parts, project.nets, project.sch]);
   const pos = useMemo(() => (drag?.kind === 'part' ? { ...basePos, [drag.ref]: drag.pos } : basePos), [basePos, drag]);
   const route = useMemo(() => routeSchematic(project.parts, project.nets, pos), [project.parts, project.nets, pos]);
 
+  const cancelAnim = useCallback(() => {
+    if (animRef.current) { cancelAnimationFrame(animRef.current); animRef.current = 0; }
+  }, []);
+  useEffect(() => cancelAnim, [cancelAnim]);
+
   const fit = useCallback(() => {
+    cancelAnim();
     const el = svgRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -91,14 +101,55 @@ export default function SchematicCanvas() {
     const w = Math.max(bw, bh * aspect, 30), h = w / aspect;
     setBaseW(w);
     setVb({ x: (b.x1 + b.x2) / 2 - w / 2, y: (b.y1 + b.y2) / 2 - h / 2, w, h });
-  }, [route.bounds]);
+  }, [route.bounds, cancelAnim]);
   // 부품 구성이 바뀌면 화면 맞추기
   const partKey = project.parts.map((p) => p.ref).join(',');
   const fitTick = useStore((s) => s.fitTick);
   useEffect(fit, [partKey, fitTick]); // eslint-disable-line react-hooks/exhaustive-deps
   useRefitOnShow(svgRef, fit);
 
+  // Locate 요청: 선택 부품 중심으로 부드럽게 뷰포트 이동 + 펄스 강조
+  const locateReq = useStore((s) => s.locateReq);
+  const lastLocateTick = useRef(0);
+  useEffect(() => {
+    if (!locateReq || locateReq.tick === lastLocateTick.current) return;
+    const part = project.parts.find((p) => p.ref === locateReq.ref);
+    const sp = part ? basePos[part.ref] : undefined;
+    if (!part || !sp) return;
+    const el = svgRef.current;
+    if (!el || el.getBoundingClientRect().width < 10) return;
+    lastLocateTick.current = locateReq.tick;
+    const body = absBody(part, sp);
+    const cx = (body.x1 + body.x2) / 2;
+    const cy = (body.y1 + body.y2) / 2;
+    const start = vbRef.current;
+    const aspect = start.w / Math.max(1, start.h);
+    const targetW = Math.min(start.w, Math.max(26, (body.x2 - body.x1) * 4.5));
+    const targetH = targetW / aspect;
+    const target = { x: cx - targetW / 2, y: cy - targetH / 2, w: targetW, h: targetH };
+    cancelAnim();
+    const t0 = performance.now();
+    const dur = 220;
+    const step = (now: number) => {
+      const k = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - k, 3);
+      setVb({
+        x: start.x + (target.x - start.x) * e,
+        y: start.y + (target.y - start.y) * e,
+        w: start.w + (target.w - start.w) * e,
+        h: start.h + (target.h - start.h) * e,
+      });
+      if (k < 1) animRef.current = requestAnimationFrame(step);
+      else animRef.current = 0;
+    };
+    animRef.current = requestAnimationFrame(step);
+    setPulseRef(part.ref);
+    const tid = setTimeout(() => setPulseRef((cur) => (cur === part.ref ? null : cur)), 950);
+    return () => clearTimeout(tid);
+  }, [locateReq, project.parts, basePos, cancelAnim]);
+
   const zoomBy = useCallback((factor: number) => {
+    cancelAnim();
     setVb((v) => {
       const cx = v.x + v.w / 2, cy = v.y + v.h / 2;
       const w = Math.min(600, Math.max(10, v.w * factor));
@@ -106,7 +157,7 @@ export default function SchematicCanvas() {
       const h = v.h * f;
       return { x: cx - w / 2, y: cy - h / 2, w, h };
     });
-  }, []);
+  }, [cancelAnim]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -115,8 +166,6 @@ export default function SchematicCanvas() {
       if (!el || el.getBoundingClientRect().width < 10) return;
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
         if (selected) { e.preventDefault(); duplicatePart(selected); }
         return;
@@ -137,7 +186,7 @@ export default function SchematicCanvas() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selected, rotateSchPart, duplicatePart, deletePart, nudgeSchPart, select, undo, redo, fit, zoomBy]);
+  }, [selected, rotateSchPart, duplicatePart, deletePart, nudgeSchPart, select, fit, zoomBy]);
 
   const toSvg = (e: { clientX: number; clientY: number }) => {
     const el = svgRef.current;
@@ -148,9 +197,10 @@ export default function SchematicCanvas() {
     const p = pt.matrixTransform(ctm.inverse());
     return { x: p.x, y: p.y };
   };
-  const pinch = usePinchZoom(toSvg, setVb, () => setDrag(null));
+  const pinch = usePinchZoom(toSvg, setVb, () => { cancelAnim(); setDrag(null); });
 
   const onWheel = (e: React.WheelEvent) => {
+    cancelAnim();
     setMenu(null);
     const p = toSvg(e);
     const k = Math.exp(e.deltaY * 0.0015);
@@ -184,10 +234,11 @@ export default function SchematicCanvas() {
       if (target) connectSchPins({ ref: drag.from.ref, name: drag.from.name }, { ref: target.ref, name: target.name });
       // 끌지 않고 눌렀다 떼면(탭) 핀 메뉴 — 터치 화면에서 연결 끊기
       else if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < TAP_PX) setMenu({ x: e.clientX, y: e.clientY, pin: drag.from });
-    }
-    if (drag?.kind === 'part') {
+    } else if (drag?.kind === 'part') {
       const orig = basePos[drag.ref];
       if (orig && (orig.x !== drag.pos.x || orig.y !== drag.pos.y)) moveSchPart(drag.ref, drag.pos.x, drag.pos.y, basePos);
+    } else if (drag?.kind === 'pan') {
+      if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) select(null);
     }
     setDrag(null);
   };
@@ -222,10 +273,10 @@ export default function SchematicCanvas() {
       {...pinch}
       onPointerDown={(e) => {
         if (e.button !== 0 && e.button !== 1) return;
+        cancelAnim();
         e.currentTarget.setPointerCapture?.(e.pointerId);
         setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, vx: vb.x, vy: vb.y });
         setMenu(null);
-        select(null);
       }}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -297,6 +348,20 @@ export default function SchematicCanvas() {
             }}
             onDoubleClick={(e) => { e.stopPropagation(); rotateSchPart(part.ref); }}
           >
+            {pulseRef === part.ref && (
+              <rect
+                className="locate-ring"
+                x={body.x1 - 1.1}
+                y={body.y1 - 1.1}
+                width={body.x2 - body.x1 + 2.2}
+                height={body.y2 - body.y1 + 2.2}
+                rx={0.7}
+                fill="none"
+                stroke={SEL}
+                strokeWidth={0.25}
+                pointerEvents="none"
+              />
+            )}
             <rect x={body.x1 - 0.6} y={body.y1 - 0.6} width={body.x2 - body.x1 + 1.2} height={body.y2 - body.y1 + 1.2}
               fill={isSel ? 'rgba(255,158,41,0.12)' : 'transparent'} stroke={isSel ? SEL : 'none'} strokeWidth={0.1} strokeDasharray="0.5 0.3" rx={0.4} />
             <g transform={`translate(${p.x} ${p.y}) ${sym.rotatable ? `rotate(${normRot})` : normRot === 180 ? 'scale(-1 1)' : ''}`} stroke={color} strokeWidth={0.15} strokeLinecap="round" strokeLinejoin="round" fill="none">

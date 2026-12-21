@@ -122,6 +122,8 @@ function loadChatStorage(): ChatMessage[] {
 export type ViewMode = 'edit' | 'real';
 export type Stage = 'sch' | 'pcb';
 export type Appearance = 'dark' | 'light';
+export type PcbTool = 'select' | 'ruler';
+export type AlignMode = 'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom' | 'distributeX' | 'distributeY';
 
 interface State {
   project: Project;
@@ -131,6 +133,8 @@ interface State {
   /** 새 프로젝트·열기·채팅 초기화 시 증가 — 진행 중 AI 응답 경합 차단 */
   sessionGen: number;
   selected: string | null;
+  /** 다중 선택된 부품 참조 목록 (마지막 항목이 primary selected) */
+  selectedRefs: string[];
   highlightNet: string | null;
   pendingPrompt: string | null;
   messages: ChatMessage[];
@@ -138,8 +142,10 @@ interface State {
   view: ViewMode;
   realSide: 'top' | 'bottom';
   stage: Stage;
+  tool: PcbTool;
   appearance: Appearance;
   fitTick: number;
+  locateReq: { ref: string; tick: number } | null;
   showLayer: { top: boolean; bottom: boolean; silk: boolean; ratsnest: boolean };
   lastRoute: RouteResult | null;
   toast: string | null;
@@ -151,21 +157,29 @@ interface State {
   undo: () => void;
   redo: () => void;
   select: (ref: string | null) => void;
+  toggleSelect: (ref: string) => void;
+  setSelection: (refs: string[]) => void;
+  locatePart: (ref: string) => void;
   setHighlightNet: (net: string | null) => void;
   requestAiPrompt: (text: string | null) => void;
   movePart: (ref: string, x: number, y: number, record: boolean) => void;
+  moveParts: (positions: Record<string, { x: number; y: number }>, record: boolean) => void;
   nudgePart: (ref: string, dxSteps: number, dySteps: number) => void;
+  nudgeParts: (refs: string[], dxSteps: number, dySteps: number) => void;
+  alignParts: (refs: string[], mode: AlignMode) => void;
   nudgeSchPart: (ref: string, dx: number, dy: number) => void;
   updatePart: (ref: string, patch: Partial<Part>, record?: boolean) => void;
   rotatePart: (ref: string) => void;
   toggleLockPart: (ref: string) => void;
   duplicatePart: (ref: string) => void;
   deletePart: (ref: string) => void;
+  deleteParts: (refs: string[]) => void;
   addPart: (part: Part) => void;
   applyCircuit: (c: AiCircuit) => void;
   runAutoPlace: () => void;
   runAutoRoute: () => RouteResult;
   rerouteNet: (netName: string) => RouteResult;
+  setNetWidth: (netName: string, width?: number) => void;
   clearNetTracks: (netName: string) => void;
   clearRoutes: () => void;
   setBoard: (w: number, h: number) => void;
@@ -176,11 +190,15 @@ interface State {
   newProject: () => void;
   loadProject: (p: Project) => void;
   pushMessage: (m: ChatMessage) => void;
+  trimMessages: (len: number) => void;
   clearChat: () => void;
   setSettings: (s: AiSettings) => void;
   setView: (v: ViewMode) => void;
+  setRealSide: (side: 'top' | 'bottom') => void;
   toggleRealSide: () => void;
   setStage: (s: Stage) => void;
+  setTool: (tool: PcbTool) => void;
+  toggleRuler: () => void;
   setAppearance: (a: Appearance) => void;
   requestFit: () => void;
   moveSchPart: (ref: string, x: number, y: number, current: Record<string, SchPos>) => void;
@@ -192,11 +210,28 @@ interface State {
   notify: (msg: string) => void;
 }
 
-/** 부품이 움직이면 그 부품에 연결된 넷의 배선은 지운다 */
-function dropTracksOf(p: Project, ref: string): Project {
-  const prefix = ref.toLowerCase() + '.';
-  const nets = new Set(p.nets.filter((n) => n.pins.some((x) => x.trim().toLowerCase().startsWith(prefix))).map((n) => n.name));
+/** 부품들이 움직이면 해당 부품들에 연결된 넷의 배선은 지운다 */
+function dropTracksOfMany(p: Project, refs: Iterable<string>): Project {
+  const prefixes = [...refs].map((r) => r.toLowerCase() + '.');
+  if (!prefixes.length) return p;
+  const nets = new Set(
+    p.nets
+      .filter((n) => n.pins.some((x) => {
+        const lx = x.trim().toLowerCase();
+        return prefixes.some((pf) => lx.startsWith(pf));
+      }))
+      .map((n) => n.name),
+  );
+  if (!nets.size) return p;
   return { ...p, tracks: p.tracks.filter((tr) => !nets.has(tr.net)), vias: p.vias.filter((v) => !nets.has(v.net)) };
+}
+
+function dropTracksOf(p: Project, ref: string): Project {
+  return dropTracksOfMany(p, [ref]);
+}
+
+function roundCoord(v: number): number {
+  return Math.round(v * 100) / 100;
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -208,6 +243,7 @@ export const useStore = create<State>((set, get) => ({
   dirty: false,
   sessionGen: 0,
   selected: null,
+  selectedRefs: [],
   highlightNet: null,
   pendingPrompt: null,
   messages: loadChatStorage(),
@@ -215,28 +251,66 @@ export const useStore = create<State>((set, get) => ({
   view: 'edit',
   realSide: 'top',
   stage: 'sch',
+  tool: 'select',
   appearance: (() => { try { return localStorage.getItem('ezboard.appearance') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; } })(),
   fitTick: 0,
+  locateReq: null,
   showLayer: { top: true, bottom: true, silk: true, ratsnest: true },
   lastRoute: null,
   toast: null,
   lastToast: '',
 
-  commit: (p) => set((s) => ({ project: p, past: [...s.past.slice(-50), s.project], future: [], dirty: true })),
+  commit: (p) => set((s) => {
+    const valid = new Set(p.parts.map((pt) => pt.ref));
+    const selectedRefs = s.selectedRefs.filter((r) => valid.has(r));
+    const selected = s.selected && valid.has(s.selected) ? s.selected : (selectedRefs[selectedRefs.length - 1] ?? null);
+    return {
+      project: p,
+      past: [...s.past.slice(-50), s.project],
+      future: [],
+      selected,
+      selectedRefs,
+      highlightNet: s.highlightNet && p.nets.some((n) => n.name === s.highlightNet) ? s.highlightNet : null,
+      dirty: true,
+    };
+  }),
   markSaved: () => set({ dirty: false }),
   undo: () => set((s) => {
     if (!s.past.length) return {};
     const project = s.past[s.past.length - 1];
-    const selected = s.selected && project.parts.some((p) => p.ref === s.selected) ? s.selected : null;
-    return { project, past: s.past.slice(0, -1), future: [s.project, ...s.future], lastRoute: null, selected, dirty: true };
+    const valid = new Set(project.parts.map((p) => p.ref));
+    const selectedRefs = s.selectedRefs.filter((r) => valid.has(r));
+    const selected = s.selected && valid.has(s.selected) ? s.selected : (selectedRefs[selectedRefs.length - 1] ?? null);
+    return { project, past: s.past.slice(0, -1), future: [s.project, ...s.future], lastRoute: null, selected, selectedRefs, highlightNet: null, dirty: true };
   }),
   redo: () => set((s) => {
     if (!s.future.length) return {};
     const project = s.future[0];
-    const selected = s.selected && project.parts.some((p) => p.ref === s.selected) ? s.selected : null;
-    return { project, future: s.future.slice(1), past: [...s.past, s.project], lastRoute: null, selected, dirty: true };
+    const valid = new Set(project.parts.map((p) => p.ref));
+    const selectedRefs = s.selectedRefs.filter((r) => valid.has(r));
+    const selected = s.selected && valid.has(s.selected) ? s.selected : (selectedRefs[selectedRefs.length - 1] ?? null);
+    return { project, future: s.future.slice(1), past: [...s.past, s.project], lastRoute: null, selected, selectedRefs, highlightNet: null, dirty: true };
   }),
-  select: (ref) => set({ selected: ref }),
+  select: (ref) => set({ selected: ref, selectedRefs: ref ? [ref] : [] }),
+  toggleSelect: (ref) => set((s) => {
+    const exists = s.selectedRefs.includes(ref);
+    const next = exists ? s.selectedRefs.filter((r) => r !== ref) : [...s.selectedRefs, ref];
+    return { selectedRefs: next, selected: next[next.length - 1] ?? null };
+  }),
+  setSelection: (refs) => set((s) => {
+    const valid = new Set(s.project.parts.map((p) => p.ref));
+    const uniq: string[] = [];
+    for (const r of refs) if (valid.has(r) && !uniq.includes(r)) uniq.push(r);
+    return { selectedRefs: uniq, selected: uniq[uniq.length - 1] ?? null };
+  }),
+  locatePart: (ref) => set((s) => {
+    if (!s.project.parts.some((p) => p.ref === ref)) return {};
+    return {
+      selected: ref,
+      selectedRefs: [ref],
+      locateReq: { ref, tick: (s.locateReq?.tick ?? 0) + 1 },
+    };
+  }),
   setHighlightNet: (highlightNet) => set({ highlightNet }),
   requestAiPrompt: (pendingPrompt) => set({ pendingPrompt }),
 
@@ -248,11 +322,81 @@ export const useStore = create<State>((set, get) => ({
     const next = dropTracksOf({ ...s.project, parts }, ref);
     if (record) s.commit(next); else set({ project: next, dirty: true });
   },
+  moveParts: (positions, record) => {
+    const s = get();
+    const movedRefs: string[] = [];
+    const parts = s.project.parts.map((p) => {
+      const target = positions[p.ref];
+      if (!target || p.locked) return p;
+      if (target.x === p.x && target.y === p.y) return p;
+      movedRefs.push(p.ref);
+      return { ...p, x: target.x, y: target.y };
+    });
+    if (!movedRefs.length) return;
+    const next = dropTracksOfMany({ ...s.project, parts }, movedRefs);
+    if (record) s.commit(next); else set({ project: next, dirty: true });
+  },
   nudgePart: (ref, dxSteps, dySteps) => {
     const s = get();
     const cur = s.project.parts.find((p) => p.ref === ref);
     if (!cur || cur.locked) return;
     s.movePart(ref, snap(cur.x + dxSteps * GRID), snap(cur.y + dySteps * GRID), true);
+  },
+  nudgeParts: (refs, dxSteps, dySteps) => {
+    const s = get();
+    const setRefs = new Set(refs);
+    const positions: Record<string, { x: number; y: number }> = {};
+    for (const p of s.project.parts) {
+      if (!setRefs.has(p.ref) || p.locked) continue;
+      positions[p.ref] = { x: snap(p.x + dxSteps * GRID), y: snap(p.y + dySteps * GRID) };
+    }
+    s.moveParts(positions, true);
+  },
+  alignParts: (refs, mode) => {
+    const s = get();
+    const targets = s.project.parts.filter((p) => refs.includes(p.ref));
+    if (targets.length < 2) return;
+    const boxes = targets.map((p) => ({ part: p, box: partBox(p) }));
+    const positions: Record<string, { x: number; y: number }> = {};
+
+    if (mode === 'distributeX' || mode === 'distributeY') {
+      if (targets.length < 3) return;
+      const sorted = [...targets].sort((a, b) => (mode === 'distributeX' ? a.x - b.x : a.y - b.y));
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      const span = mode === 'distributeX' ? last.x - first.x : last.y - first.y;
+      const step = span / (sorted.length - 1);
+      for (let i = 1; i < sorted.length - 1; i++) {
+        const p = sorted[i];
+        if (p.locked) continue;
+        positions[p.ref] = mode === 'distributeX'
+          ? { x: roundCoord(first.x + step * i), y: p.y }
+          : { x: p.x, y: roundCoord(first.y + step * i) };
+      }
+    } else {
+      const minX = Math.min(...boxes.map((b) => b.box.x1));
+      const maxX = Math.max(...boxes.map((b) => b.box.x2));
+      const minY = Math.min(...boxes.map((b) => b.box.y1));
+      const maxY = Math.max(...boxes.map((b) => b.box.y2));
+      const midX = (minX + maxX) / 2;
+      const midY = (minY + maxY) / 2;
+      for (const { part, box } of boxes) {
+        if (part.locked) continue;
+        let nx = part.x;
+        let ny = part.y;
+        if (mode === 'left') nx = roundCoord(part.x + (minX - box.x1));
+        else if (mode === 'right') nx = roundCoord(part.x + (maxX - box.x2));
+        else if (mode === 'centerX') nx = roundCoord(part.x + (midX - (box.x1 + box.x2) / 2));
+        else if (mode === 'top') ny = roundCoord(part.y + (minY - box.y1));
+        else if (mode === 'bottom') ny = roundCoord(part.y + (maxY - box.y2));
+        else if (mode === 'centerY') ny = roundCoord(part.y + (midY - (box.y1 + box.y2) / 2));
+        if (nx !== part.x || ny !== part.y) positions[part.ref] = { x: nx, y: ny };
+      }
+    }
+    const count = Object.keys(positions).length;
+    if (!count) return;
+    s.moveParts(positions, true);
+    s.notify(t('toast.aligned', { n: targets.length }));
   },
   nudgeSchPart: (ref, dx, dy) => {
     const s = get();
@@ -298,7 +442,7 @@ export const useStore = create<State>((set, get) => ({
       ? { ...baseSch, [newRef]: { x: srcSch.x + 6, y: srcSch.y + 4, rot: srcSch.rot } }
       : layoutSchematic(parts, s.project.nets, baseSch);
     const next: Project = { ...s.project, parts, sch };
-    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], selected: newRef, dirty: true }));
+    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], selected: newRef, selectedRefs: [newRef], dirty: true }));
     get().notify(t('toast.duplicated', { ref: newRef }));
   },
   deletePart: (ref) => {
@@ -313,7 +457,34 @@ export const useStore = create<State>((set, get) => ({
       parts: p.parts.filter((x) => x.ref !== ref),
       nets: p.nets.map((n) => ({ ...n, pins: n.pins.filter((x) => !x.trim().toLowerCase().startsWith(lower)) })).filter((n) => n.pins.length > 1),
     };
-    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], selected: null, dirty: true }));
+    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], selected: null, selectedRefs: [], highlightNet: null, dirty: true }));
+  },
+  deleteParts: (refs) => {
+    const s = get();
+    const setRefs = new Set(refs);
+    const existing = s.project.parts.filter((x) => setRefs.has(x.ref)).map((x) => x.ref);
+    if (!existing.length) return;
+    if (existing.length === 1) { s.deletePart(existing[0]); return; }
+    const p = dropTracksOfMany(s.project, existing);
+    const prefixes = existing.map((r) => r.toLowerCase() + '.');
+    const sch = { ...(p.sch ?? {}) };
+    for (const r of existing) delete sch[r];
+    const next: Project = {
+      ...p,
+      sch,
+      parts: p.parts.filter((x) => !setRefs.has(x.ref)),
+      nets: p.nets
+        .map((n) => ({
+          ...n,
+          pins: n.pins.filter((pin) => {
+            const lp = pin.trim().toLowerCase();
+            return !prefixes.some((pf) => lp.startsWith(pf));
+          }),
+        }))
+        .filter((n) => n.pins.length > 1),
+    };
+    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], selected: null, selectedRefs: [], highlightNet: null, dirty: true }));
+    get().notify(t('toast.deletedMany', { n: existing.length }));
   },
   addPart: (part) => {
     const s = get();
@@ -321,13 +492,13 @@ export const useStore = create<State>((set, get) => ({
     const placed: Part = { ...part, x: spot.x, y: spot.y };
     const parts = [...s.project.parts, placed];
     const next: Project = { ...s.project, parts, sch: layoutSchematic(parts, s.project.nets, s.project.sch ?? {}) };
-    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], selected: placed.ref, dirty: true }));
+    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], selected: placed.ref, selectedRefs: [placed.ref], dirty: true }));
   },
 
   applyCircuit: (c) => {
     const s = get();
     const { project, route, grown } = buildFromCircuit(s.project, c);
-    set((cur) => ({ project, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: route, selected: null, dirty: true }));
+    set((cur) => ({ project, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: route, selected: null, selectedRefs: [], highlightNet: null, dirty: true }));
     if (grown) get().notify(t('toast.boardGrown', { w: project.board.width, h: project.board.height }));
   },
   runAutoPlace: () => {
@@ -350,6 +521,20 @@ export const useStore = create<State>((set, get) => ({
     s.notify(r.failed.length ? t('toast.netRouteFail', { net: netName }) : t('toast.netRouted', { net: netName }));
     return r;
   },
+  setNetWidth: (netName, width) => {
+    const s = get();
+    const nets = s.project.nets.map((n) => (n.name === netName ? (width ? { ...n, width } : { name: n.name, pins: n.pins }) : n));
+    const hadNetTracks = s.project.tracks.some((tr) => tr.net === netName);
+    let next: Project = { ...s.project, nets };
+    let route: RouteResult | null = s.lastRoute;
+    if (hadNetTracks) {
+      const r = routeSingleNet(next, netName);
+      next = { ...next, tracks: r.tracks, vias: r.vias };
+      route = r;
+      if (r.failed.length) s.notify(t('toast.netRouteFail', { net: netName }));
+    }
+    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: route, dirty: true }));
+  },
   clearNetTracks: (netName) => {
     const s = get();
     const next = {
@@ -361,7 +546,7 @@ export const useStore = create<State>((set, get) => ({
     s.notify(t('toast.netCleared', { net: netName }));
   },
   clearRoutes: () => {
-    set((cur) => ({ project: { ...cur.project, tracks: [], vias: [] }, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: null, dirty: true }));
+    set((cur) => ({ project: { ...cur.project, tracks: [], vias: [] }, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: null, highlightNet: null, dirty: true }));
   },
   setBoard: (width, height) => {
     const s = get();
@@ -457,6 +642,9 @@ export const useStore = create<State>((set, get) => ({
     sessionGen: cur.sessionGen + 1,
     messages: [],
     selected: null,
+    selectedRefs: [],
+    highlightNet: null,
+    tool: 'select',
     lastRoute: null,
   })),
   loadProject: (p) => {
@@ -469,19 +657,26 @@ export const useStore = create<State>((set, get) => ({
       dirty: false,
       sessionGen: cur.sessionGen + 1,
       selected: null,
+      selectedRefs: [],
+      highlightNet: null,
+      tool: 'select',
       lastRoute: null,
     }));
   },
   pushMessage: (m) => set((s) => ({ messages: [...s.messages, m] })),
+  trimMessages: (len) => set((s) => ({ messages: s.messages.slice(0, Math.max(0, len)) })),
   clearChat: () => set((s) => ({ messages: [], sessionGen: s.sessionGen + 1 })),
   setSettings: (settings) => {
     save('ezboard.settings', forLocalStorage(settings));
     void saveKeys(settings.keys);
     set({ settings });
   },
-  setView: (view) => set({ view }),
+  setView: (view) => set((s) => ({ view, highlightNet: null, tool: view === 'real' ? 'select' : s.tool })),
+  setRealSide: (realSide) => set({ realSide }),
   toggleRealSide: () => set((s) => ({ realSide: s.realSide === 'top' ? 'bottom' : 'top' })),
-  setStage: (stage) => set({ stage }),
+  setStage: (stage) => set((s) => ({ stage, highlightNet: null, tool: stage === 'sch' ? 'select' : s.tool })),
+  setTool: (tool) => set({ tool }),
+  toggleRuler: () => set((s) => ({ tool: s.tool === 'ruler' ? 'select' : 'ruler', stage: 'pcb', view: 'edit' })),
   setAppearance: (appearance) => { try { localStorage.setItem('ezboard.appearance', appearance); } catch { /* 무시 */ } set({ appearance }); },
   requestFit: () => set((s) => ({ fitTick: s.fitTick + 1 })),
   moveSchPart: (ref, x, y, current) => {

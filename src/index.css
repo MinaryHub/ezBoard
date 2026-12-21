@@ -180,8 +180,11 @@ code, kbd {
 /* 영역 머리줄: 모든 패널 위의 이름표 줄 */
 .area-head { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; background: var(--raised); flex-shrink: 0; }
 .area-title { font-weight: 500; font-size: 12px; display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.area-head .spacer { flex: 1; }
+.area-head .spacer { flex: 1; min-width: 4px; }
 .area-head select { height: 22px; font-size: 11px; background: var(--base); }
+.chat .area-head { gap: 4px; padding: 0 8px; }
+.chat .area-head select { min-width: 84px; max-width: 142px; padding: 0 4px 0 6px; flex-shrink: 1; }
+.chat .area-head .area-title { flex-shrink: 1; min-width: 44px; font-size: 11.5px; }
 
 /* ── AI 대화 ── */
 .chat { display: flex; flex-direction: column; background: var(--base); min-height: 0; min-width: 0; }
@@ -409,6 +412,7 @@ code, kbd {
   .ribbon-tools { mask-image: linear-gradient(to right, #000 92%, transparent); -webkit-mask-image: linear-gradient(to right, #000 92%, transparent); padding-right: 22px; }
   .rgroup-cap { display: none; }
   .rbtn { height: 44px; min-width: 48px; }
+  .bsize-wrap { height: 44px; gap: 2px; }
   .vtabs button { width: 36px; height: 36px; }
   .pin-chip { height: 28px; }
   .pin-chip button { height: 26px; min-width: 24px; }
@@ -477,13 +481,30 @@ code, kbd {
 }
 
 /* ── 채팅 편의 요소 (예제 메뉴, 오류 재시도) ── */
-.ex-menu { right: 0; left: auto; min-width: 240px; }
-.ex-item { display: flex; flex-direction: column; align-items: flex-start; text-align: left; white-space: normal; line-height: 1.35; }
+.ex-menu { position: fixed; right: auto; width: 260px; min-width: 0; max-width: calc(100vw - 16px); z-index: 45; gap: 2px; }
+.ex-menu button { height: auto; padding: 6px 10px; align-items: flex-start; }
+.ex-item { display: flex; flex-direction: column; align-items: flex-start; text-align: left; white-space: normal; line-height: 1.35; gap: 2px; }
 .ex-item b { font-weight: 500; font-size: 12px; }
 .ex-item span { font-size: 10.5px; color: var(--text-faint); }
 .msg-retry { margin-top: 6px; color: var(--text); border: 1px solid var(--border-strong); }
 
 /* ── 속성·연결·주문 탭 편의 요소 ── */
+.part-search { margin-bottom: 6px; }
+.field-pos { display: flex; flex-direction: column; gap: 4px; color: var(--text-dim); margin: 8px 0; }
+.pos-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; min-width: 0; width: 100%; }
+.pos-field {
+  display: flex; align-items: center; gap: 4px; width: 100%;
+  background: var(--raised); border: 1px solid transparent; border-radius: var(--radius);
+  padding: 0 6px; height: var(--control-h); min-width: 0;
+}
+.pos-field:focus-within { border-color: var(--accent); }
+.pos-field span { font-size: 10.5px; font-weight: 600; color: var(--text-faint); font-family: var(--mono); flex-shrink: 0; }
+.pos-field input {
+  flex: 1; min-width: 0; width: 100%; height: calc(var(--control-h) - 2px); padding: 0 2px; background: transparent; border: none;
+  font-size: 12px; appearance: textfield; -moz-appearance: textfield;
+}
+.pos-field input::-webkit-inner-spin-button,
+.pos-field input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .wrap-row { flex-wrap: wrap; }
 .net.active { border-color: var(--accent); background: var(--accent-wash); }
 .pin-chip.bad { border-color: var(--error); color: var(--error); background: var(--error-wash); }
@@ -522,7 +543,7 @@ code, kbd {
 .net-head-actions { display: inline-flex; align-items: center; gap: 4px; }
 .net-width {
   height: 22px; padding: 0 5px; font-size: 10.5px; font-family: var(--mono);
-  background: var(--bg); color: var(--text-dim); border: 1px solid var(--border-strong); border-radius: 4px;
+  background: var(--base); color: var(--text-dim); border: 1px solid var(--border-strong); border-radius: 4px;
 }
 .net-width:focus { outline: none; border-color: var(--accent); color: var(--text); }
 .keepout-label {
@@ -532,7 +553,7 @@ code, kbd {
 /* ── 채팅 코드 블록 복사 헤더 & 프로젝트 보관함 목록 ── */
 .code-wrap {
   margin: 6px 0; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden;
-  background: var(--bg);
+  background: var(--sunken);
 }
 .code-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -549,9 +570,12 @@ code, kbd {
 .lib-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; }
 .lib-row {
   display: flex; align-items: center; gap: 6px; padding: 6px 8px;
-  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  background: var(--base); border: 1px solid var(--border); border-radius: 6px;
 }
 .lib-row:hover { border-color: var(--border-strong); }
+.lib-confirm {
+  background: var(--error-wash); border-color: var(--error); color: var(--error); font-weight: 600;
+}
 .lib-open {
   flex: 1; display: flex; flex-direction: column; align-items: flex-start; text-align: left;
   background: transparent; border: none; padding: 2px 4px; color: var(--text); cursor: pointer;
@@ -647,6 +671,33 @@ code, kbd {
   color: var(--text); background: var(--raised); border: 1px solid var(--border);
 }
 .status-sum .size-chip:hover { border-color: var(--accent); color: var(--accent); }
+
+/* ── 다중 선택 · 정렬 그리드 · 측정 자 · 위치 찾기 펄스 ── */
+.pcb-canvas.ruler-mode, .pcb-canvas.ruler-mode .part, .pcb-canvas.ruler-mode .pcb-pad { cursor: crosshair !important; }
+.ruler-banner {
+  position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 6;
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px;
+  background: color-mix(in srgb, var(--raised) 94%, transparent);
+  border: 1px solid #38bdf8; border-radius: 999px; font-size: 11px; color: var(--text);
+  box-shadow: 0 4px 16px #0006; max-width: calc(100% - 24px); white-space: nowrap;
+}
+.ruler-banner .icon { color: #38bdf8; }
+.sel-sep { width: 1px; height: 14px; background: var(--border-strong); margin: 0 2px; flex-shrink: 0; }
+.sel-bar-multi { gap: 2px; }
+.insp-head-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.align-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.align-grid button { padding: 0; height: 28px; }
+.locate-ring {
+  animation: locate-pulse 0.9s ease-out forwards;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes locate-pulse {
+  0% { opacity: 1; transform: scale(0.96); }
+  50% { opacity: 0.9; transform: scale(1.06); }
+  100% { opacity: 0; transform: scale(1.14); }
+}
+
 
 
 

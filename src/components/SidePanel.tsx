@@ -34,6 +34,7 @@ export default function SidePanel({
   onAskAiFix,
   onAutoFixLayout,
   onExportImage,
+  onLocatePart,
 }: {
   tab: Tab;
   setTab: (t: Tab) => void;
@@ -42,8 +43,8 @@ export default function SidePanel({
   onAskAiFix?: (msgs: string[]) => void;
   onAutoFixLayout?: () => void;
   onExportImage?: (fmt: 'png' | 'svg') => void;
+  onLocatePart?: (ref: string, isLayout: boolean) => void;
 }) {
-  const board = useStore((s) => s.project.board);
   const t = useT();
   return (
     <aside className="side">
@@ -69,8 +70,8 @@ export default function SidePanel({
           {tab === 'part' && <PartTab />}
           {tab === 'add' && <AddTab />}
           {tab === 'nets' && <NetsTab />}
-          {tab === 'check' && <CheckTab issues={issues} onAskAiFix={onAskAiFix} onAutoFixLayout={onAutoFixLayout} />}
-          {tab === 'order' && <OrderTab key={`${board.width}x${board.height}`} issues={issues} onExportImage={onExportImage} />}
+          {tab === 'check' && <CheckTab issues={issues} onAskAiFix={onAskAiFix} onAutoFixLayout={onAutoFixLayout} onLocatePart={onLocatePart} />}
+          {tab === 'order' && <OrderTab issues={issues} onExportImage={onExportImage} />}
         </div>
       </div>
     </aside>
@@ -80,23 +81,92 @@ export default function SidePanel({
 function PartTab() {
   const project = useStore((s) => s.project);
   const selected = useStore((s) => s.selected);
+  const selectedRefs = useStore((s) => s.selectedRefs);
   const stage = useStore((s) => s.stage);
-  const { select, updatePart, rotatePart, rotateSchPart, toggleLockPart, duplicatePart, deletePart } = useStore.getState();
+  const { select, toggleSelect, locatePart, updatePart, movePart, rotatePart, rotateSchPart, toggleLockPart, duplicatePart, deletePart, deleteParts, alignParts } = useStore.getState();
   const t = useT();
-  const part = project.parts.find((p) => p.ref === selected);
+  const multiRefs = selectedRefs.length > 1 ? selectedRefs : [];
+  const part = !multiRefs.length ? project.parts.find((p) => p.ref === selected) : undefined;
+  const [partQuery, setPartQuery] = useState('');
   const [valEdit, setValEdit] = useState<{ ref: string; orig: string; draft: string } | null>(null);
+  const [posEdit, setPosEdit] = useState<{ ref: string; ox: number; oy: number; x: string; y: string } | null>(null);
   const valDraft = part && valEdit && valEdit.ref === part.ref && valEdit.orig === part.value ? valEdit.draft : (part?.value ?? '');
+  const xDraft = part && posEdit && posEdit.ref === part.ref && posEdit.ox === part.x && posEdit.oy === part.y
+    ? posEdit.x
+    : (part ? String(Math.round(part.x * 100) / 100) : '');
+  const yDraft = part && posEdit && posEdit.ref === part.ref && posEdit.ox === part.x && posEdit.oy === part.y
+    ? posEdit.y
+    : (part ? String(Math.round(part.y * 100) / 100) : '');
+
+  if (multiRefs.length > 1) {
+    const selectedParts = project.parts.filter((p) => multiRefs.includes(p.ref));
+    return (
+      <div className="inspector">
+        <div className="insp-head">
+          <div>
+            <div className="ref">{t('multi.selected', { n: selectedParts.length })}</div>
+            <div className="muted">{selectedParts.map((p) => p.ref).join(', ')}</div>
+          </div>
+          <button className="ghost small" onClick={() => select(null)} aria-label={t('common.close')}><Icon name="close" size={14} /></button>
+        </div>
+        <div className="section-label">{t('multi.align')}</div>
+        <div className="align-grid">
+          <button type="button" onClick={() => alignParts(multiRefs, 'left')} data-tip={t('multi.alignLeft')} aria-label={t('multi.alignLeft')}><Icon name="alignLeft" size={15} /></button>
+          <button type="button" onClick={() => alignParts(multiRefs, 'centerX')} data-tip={t('multi.alignCenterX')} aria-label={t('multi.alignCenterX')}><Icon name="alignCenterX" size={15} /></button>
+          <button type="button" onClick={() => alignParts(multiRefs, 'right')} data-tip={t('multi.alignRight')} aria-label={t('multi.alignRight')}><Icon name="alignRight" size={15} /></button>
+          <button type="button" onClick={() => alignParts(multiRefs, 'top')} data-tip={t('multi.alignTop')} aria-label={t('multi.alignTop')}><Icon name="alignTop" size={15} /></button>
+          <button type="button" onClick={() => alignParts(multiRefs, 'centerY')} data-tip={t('multi.alignCenterY')} aria-label={t('multi.alignCenterY')}><Icon name="alignCenterY" size={15} /></button>
+          <button type="button" onClick={() => alignParts(multiRefs, 'bottom')} data-tip={t('multi.alignBottom')} aria-label={t('multi.alignBottom')}><Icon name="alignBottom" size={15} /></button>
+        </div>
+        {selectedParts.length >= 3 && (
+          <div className="row" style={{ marginTop: 6 }}>
+            <button type="button" style={{ flex: 1 }} onClick={() => alignParts(multiRefs, 'distributeX')} data-tip={t('multi.distX')}>
+              <Icon name="distributeX" size={14} />{t('multi.distX')}
+            </button>
+            <button type="button" style={{ flex: 1 }} onClick={() => alignParts(multiRefs, 'distributeY')} data-tip={t('multi.distY')}>
+              <Icon name="distributeY" size={14} />{t('multi.distY')}
+            </button>
+          </div>
+        )}
+        <button type="button" className="danger block" style={{ marginTop: 10 }} onClick={() => deleteParts(multiRefs)}>
+          <Icon name="trash" size={14} />{t('multi.deleteAll')}
+        </button>
+        <div className="tip">{t('multi.tip')}</div>
+      </div>
+    );
+  }
 
   if (!part) {
     if (!project.parts.length) return <Html className="empty" html={t('part.empty')} />;
+    const q = partQuery.trim().toLowerCase();
+    const filteredParts = q
+      ? project.parts.filter((p) => {
+          const def = getDef(p.type);
+          const hay = `${p.ref} ${p.type} ${p.value} ${def ? partName(def) : ''}`.toLowerCase();
+          return hay.includes(q);
+        })
+      : project.parts;
     return (
       <>
         <div className="section-label">{t('part.list', { n: project.parts.length })}</div>
+        {project.parts.length >= 6 && (
+          <input
+            className="search part-search"
+            placeholder={t('part.search')}
+            value={partQuery}
+            onChange={(e) => setPartQuery(e.target.value)}
+            aria-label={t('part.search')}
+          />
+        )}
         <div className="part-list">
-          {project.parts.map((p) => {
+          {filteredParts.map((p) => {
             const def = getDef(p.type);
             return (
-              <button key={p.ref} onClick={() => select(p.ref)} data-tip={def ? partDesc(def) : undefined}>
+              <button
+                key={p.ref}
+                onClick={(e) => (e.shiftKey ? toggleSelect(p.ref) : locatePart(p.ref))}
+                data-tip={def ? partDesc(def) : undefined}
+              >
                 <b>{p.ref}{p.locked ? ' 🔒' : ''}</b><span>{def ? partName(def) : p.type}</span><em>{p.value}</em>
               </button>
             );
@@ -115,6 +185,16 @@ function PartTab() {
     if (valDraft !== part.value) updatePart(part.ref, { value: valDraft }, true);
     setValEdit(null);
   };
+  const commitPos = () => {
+    const nx = Number(xDraft);
+    const ny = Number(yDraft);
+    if (Number.isFinite(nx) && Number.isFinite(ny)) {
+      const rx = Math.round(nx * 100) / 100;
+      const ry = Math.round(ny * 100) / 100;
+      if (rx !== part.x || ry !== part.y) movePart(part.ref, rx, ry, true);
+    }
+    setPosEdit(null);
+  };
   return (
     <div className="inspector">
       <div className="insp-head">
@@ -122,7 +202,14 @@ function PartTab() {
           <div className="ref">{part.ref}</div>
           <div className="muted">{def ? partName(def) : part.type} · {def?.footprint.name}</div>
         </div>
-        <button className="ghost small" onClick={() => select(null)} aria-label={t('common.close')}><Icon name="close" size={14} /></button>
+        <div className="insp-head-actions">
+          <button className="ghost small" onClick={() => locatePart(part.ref)} data-tip={t('part.locate')} aria-label={t('part.locate')}>
+            <Icon name="locate" size={14} />
+          </button>
+          <button className="ghost small" onClick={() => select(null)} aria-label={t('common.close')}>
+            <Icon name="close" size={14} />
+          </button>
+        </div>
       </div>
       <p className="desc">{def ? partDesc(def) : ''}</p>
       {part.note && <p className="note">📝 {part.note}</p>}
@@ -134,6 +221,39 @@ function PartTab() {
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) (e.target as HTMLInputElement).blur(); }}
         />
       </label>
+      {stage === 'pcb' && (
+        <div className="field-pos">
+          <span>{t('part.pos')}</span>
+          <div className="pos-row">
+            <label className="pos-field">
+              <span>X</span>
+              <input
+                type="number"
+                step={0.5}
+                disabled={!!part.locked}
+                value={xDraft}
+                onChange={(e) => setPosEdit({ ref: part.ref, ox: part.x, oy: part.y, x: e.target.value, y: yDraft })}
+                onBlur={commitPos}
+                onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                aria-label="X mm"
+              />
+            </label>
+            <label className="pos-field">
+              <span>Y</span>
+              <input
+                type="number"
+                step={0.5}
+                disabled={!!part.locked}
+                value={yDraft}
+                onChange={(e) => setPosEdit({ ref: part.ref, ox: part.x, oy: part.y, x: xDraft, y: e.target.value })}
+                onBlur={commitPos}
+                onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                aria-label="Y mm"
+              />
+            </label>
+          </div>
+        </div>
+      )}
       <div className="row wrap-row">
         <button
           className={part.locked ? 'engaged' : ''}
@@ -233,7 +353,7 @@ function AddTab() {
 function NetsTab() {
   const project = useStore((s) => s.project);
   const highlightNet = useStore((s) => s.highlightNet);
-  const { commit, setHighlightNet, rerouteNet, clearNetTracks } = useStore.getState();
+  const { commit, setHighlightNet, setNetWidth, rerouteNet, clearNetTracks, notify } = useStore.getState();
   const t = useT();
   const [newPins, setNewPins] = useState('');
   const [newName, setNewName] = useState('');
@@ -254,7 +374,14 @@ function NetsTab() {
 
   const addNet = (e: React.FormEvent) => {
     e.preventDefault();
-    const pins = newPins.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+    const seen = new Set<string>();
+    const pins = newPins.split(/[,\s]+/).map((s) => s.trim()).filter((p) => {
+      if (!p) return false;
+      const key = p.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     if (!pins.length) return;
     let name = newName.trim() || `NET${project.nets.length + 1}`;
     while (project.nets.some((n) => n.name === name)) name += '_';
@@ -288,7 +415,7 @@ function NetsTab() {
                 value={n.width ?? ''}
                 onChange={(e) => {
                   const v = e.target.value ? Number(e.target.value) : undefined;
-                  setNets(project.nets.map((x, j) => (j === i ? (v ? { ...x, width: v } : { name: x.name, pins: x.pins }) : x)));
+                  setNetWidth(n.name, v);
                 }}
               >
                 <option value="">{t('nets.widthAuto')}</option>
@@ -333,7 +460,11 @@ function NetsTab() {
                 if (e.nativeEvent.isComposing) return;
                 const v = (e.target as HTMLInputElement).value.trim();
                 if (e.key === 'Enter' && v) {
-                  setNets(project.nets.map((x, j) => (j === i ? { ...x, pins: [...x.pins, v] } : x)));
+                  if (n.pins.some((p) => p.toLowerCase() === v.toLowerCase())) {
+                    notify(t('nets.dupPin'));
+                  } else {
+                    setNets(project.nets.map((x, j) => (j === i ? { ...x, pins: [...x.pins, v] } : x)));
+                  }
                   (e.target as HTMLInputElement).value = '';
                 }
               }}
@@ -356,10 +487,12 @@ function CheckTab({
   issues,
   onAskAiFix,
   onAutoFixLayout,
+  onLocatePart,
 }: {
   issues: DrcIssue[];
   onAskAiFix?: (msgs: string[]) => void;
   onAutoFixLayout?: () => void;
+  onLocatePart?: (ref: string, isLayout: boolean) => void;
 }) {
   const hasParts = useStore((s) => s.project.parts.length > 0);
   const select = useStore((s) => s.select);
@@ -374,7 +507,11 @@ function CheckTab({
       <div className="section-label">{t('check.title')}</div>
       {issues.map((it, i) => (
         it.refs?.[0] ? (
-          <button key={i} className={`issue ${it.level}`} onClick={() => select(it.refs![0])}>
+          <button
+            key={i}
+            className={`issue ${it.level}`}
+            onClick={() => (onLocatePart ? onLocatePart(it.refs![0], LAYOUT_FIX_CODES.has(it.code)) : select(it.refs![0]))}
+          >
             <span>{it.message}</span>
           </button>
         ) : (
@@ -406,8 +543,9 @@ function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage
   const lang = useLang((s) => s.lang);
   const t = useT();
   const errors = issues.filter((i) => i.level === 'error');
-  const [w, setW] = useState(String(project.board.width));
-  const [h, setH] = useState(String(project.board.height));
+  const [sizeDraft, setSizeDraft] = useState<{ ow: number; oh: number; w: string; h: string } | null>(null);
+  const w = sizeDraft && sizeDraft.ow === project.board.width && sizeDraft.oh === project.board.height ? sizeDraft.w : String(project.board.width);
+  const h = sizeDraft && sizeDraft.ow === project.board.width && sizeDraft.oh === project.board.height ? sizeDraft.h : String(project.board.height);
   const rows = useMemo(() => bomItems(project), [project, lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const nw = Math.min(200, Math.max(10, Math.round(Number(w) || 0)));
@@ -416,8 +554,7 @@ function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage
   const cheapOk = project.board.width <= 100 && project.board.height <= 100;
   const applySize = (e: React.FormEvent) => {
     e.preventDefault();
-    setW(String(nw));
-    setH(String(nh));
+    setSizeDraft(null);
     if (nw !== project.board.width || nh !== project.board.height) setBoard(nw, nh);
   };
 
@@ -425,9 +562,9 @@ function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage
     <>
       <div className="section-label">{t('order.boardSize')}</div>
       <form className="row" onSubmit={applySize}>
-        <input type="number" min={10} max={200} value={w} onChange={(e) => setW(e.target.value)} aria-label="board width mm" />
+        <input type="number" min={10} max={200} value={w} onChange={(e) => setSizeDraft({ ow: project.board.width, oh: project.board.height, w: e.target.value, h })} aria-label="board width mm" />
         <span>×</span>
-        <input type="number" min={10} max={200} value={h} onChange={(e) => setH(e.target.value)} aria-label="board height mm" />
+        <input type="number" min={10} max={200} value={h} onChange={(e) => setSizeDraft({ ow: project.board.width, oh: project.board.height, w, h: e.target.value })} aria-label="board height mm" />
         <button type="submit" disabled={!validSize || (nw === project.board.width && nh === project.board.height)} data-tip={t('tip.boardApply')}>{t('order.apply')}</button>
       </form>
       <div className="presets">
@@ -436,7 +573,7 @@ function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage
             key={`${pw}x${ph}`}
             type="button"
             className={`small num ${project.board.width === pw && project.board.height === ph ? 'engaged' : ''}`}
-            onClick={() => { setW(String(pw)); setH(String(ph)); setBoard(pw, ph); }}
+            onClick={() => { setSizeDraft(null); setBoard(pw, ph); }}
           >
             {pw}×{ph}
           </button>
@@ -445,7 +582,7 @@ function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage
           type="button"
           className="small"
           disabled={!project.parts.length}
-          onClick={fitBoardToParts}
+          onClick={() => { setSizeDraft(null); fitBoardToParts(); }}
           data-tip={t('tip.boardFit')}
         >
           <Icon name="fit" size={12} />{t('board.fitParts')}

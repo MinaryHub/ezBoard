@@ -14,12 +14,24 @@ import { clearanceViolations, type DrcIssue } from '../lib/drc';
 import PinMenu from './PinMenu';
 import { MountingHoles, PourLayer } from './PourLayer';
 import CanvasHud from './CanvasHud';
+import Icon from './Icon';
 
 type Drag =
   | { kind: 'part'; ref: string; dx: number; dy: number; x: number; y: number }
+  | { kind: 'parts'; anchorRef: string; sx: number; sy: number; dx: number; dy: number; origins: Record<string, { x: number; y: number }> }
+  | { kind: 'marquee'; x1: number; y1: number; x2: number; y2: number; additive: boolean }
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
   | { kind: 'wire'; from: PlacedPad; x: number; y: number; sx: number; sy: number }
   | { kind: 'resize'; edge: 'e' | 's' | 'se'; w: number; h: number };
+
+interface RulerMeasure {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  /** true이면 첫 클릭 후 두 번째 클릭 대기 중 */
+  active: boolean;
+}
 
 /** 패드를 놓을 때 인정하는 거리 (mm, 패드 크기에 더함) */
 const PAD_SNAP = 0.8;
@@ -29,12 +41,19 @@ const TAP_PX = 8;
 export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   const project = useStore((s) => s.project);
   const selected = useStore((s) => s.selected);
+  const selectedRefs = useStore((s) => s.selectedRefs);
   const hoverNet = useStore((s) => s.highlightNet);
   const view = useStore((s) => s.view);
   const realSide = useStore((s) => s.realSide);
+  const tool = useStore((s) => s.tool);
   const show = useStore((s) => s.showLayer);
   const lastRoute = useStore((s) => s.lastRoute);
-  const { select, setHighlightNet, movePart, nudgePart, rotatePart, toggleLockPart, duplicatePart, deletePart, toggleRealSide, setBoard, undo, redo, connectSchPins, disconnectSchPin } = useStore.getState();
+  const locateReq = useStore((s) => s.locateReq);
+  const {
+    select, toggleSelect, setSelection, setHighlightNet, movePart, moveParts,
+    nudgeParts, rotatePart, toggleLockPart, duplicatePart, deleteParts, alignParts,
+    toggleRealSide, setBoard, setTool, toggleRuler, connectSchPins, disconnectSchPin,
+  } = useStore.getState();
 
   const svgRef = useRef<SVGSVGElement>(null);
   const tr = useT();
@@ -42,13 +61,32 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   const [baseW, setBaseW] = useState(80);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; pad: PlacedPad } | null>(null);
+  const [ruler, setRuler] = useState<RulerMeasure | null>(null);
+  const [rulerHover, setRulerHover] = useState<{ x: number; y: number; snapped: boolean } | null>(null);
+  const [pulseRef, setPulseRef] = useState<string | null>(null);
+  const vbRef = useRef(vb);
+  vbRef.current = vb;
+  const animRef = useRef<number>(0);
+  const rulerDownPx = useRef<{ x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const { board } = project;
   const real = view === 'real';
   const realBack = real && realSide === 'bottom';
+  const isRuler = !real && tool === 'ruler';
+
+  const cancelAnim = useCallback(() => {
+    if (animRef.current) { cancelAnimationFrame(animRef.current); animRef.current = 0; }
+  }, []);
+  useEffect(() => cancelAnim, [cancelAnim]);
+
+  // 측정 자 모드를 끄면 표시 정리
+  useEffect(() => {
+    if (!isRuler) { setRuler(null); setRulerHover(null); }
+  }, [isRuler]);
 
   // 보드 크기가 바뀌면 화면에 맞추기 (숨겨진 0 크기 상태에서는 건너뜀)
   const fit = useCallback(() => {
+    cancelAnim();
     const el = svgRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -59,12 +97,53 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
     const w = Math.max(bw, bh * aspect), h = w / aspect;
     setBaseW(w);
     setVb({ x: board.width / 2 - w / 2, y: board.height / 2 - h / 2, w, h });
-  }, [board.width, board.height]);
+  }, [board.width, board.height, cancelAnim]);
   const fitTick = useStore((s) => s.fitTick);
   useEffect(fit, [fit, fitTick]);
   useRefitOnShow(svgRef, fit);
 
+  // Locate 요청: 선택 부품 중심으로 부드럽게 뷰포트 이동 + 펄스 강조
+  const lastLocateTick = useRef(0);
+  useEffect(() => {
+    if (!locateReq || locateReq.tick === lastLocateTick.current) return;
+    const part = project.parts.find((p) => p.ref === locateReq.ref);
+    if (!part) return;
+    const el = svgRef.current;
+    if (!el || el.getBoundingClientRect().width < 10) return;
+    lastLocateTick.current = locateReq.tick;
+    const box = partBox(part);
+    const px = (box.x1 + box.x2) / 2;
+    const cx = realBack ? board.width - px : px;
+    const cy = (box.y1 + box.y2) / 2;
+    const start = vbRef.current;
+    const aspect = start.w / Math.max(1, start.h);
+    const partSpan = Math.max(box.x2 - box.x1, box.y2 - box.y1);
+    const targetW = Math.min(start.w, Math.max(32, partSpan * 4.5));
+    const targetH = targetW / aspect;
+    const target = { x: cx - targetW / 2, y: cy - targetH / 2, w: targetW, h: targetH };
+    cancelAnim();
+    const t0 = performance.now();
+    const dur = 220;
+    const step = (now: number) => {
+      const k = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - k, 3);
+      setVb({
+        x: start.x + (target.x - start.x) * e,
+        y: start.y + (target.y - start.y) * e,
+        w: start.w + (target.w - start.w) * e,
+        h: start.h + (target.h - start.h) * e,
+      });
+      if (k < 1) animRef.current = requestAnimationFrame(step);
+      else animRef.current = 0;
+    };
+    animRef.current = requestAnimationFrame(step);
+    setPulseRef(part.ref);
+    const tid = setTimeout(() => setPulseRef((cur) => (cur === part.ref ? null : cur)), 950);
+    return () => clearTimeout(tid);
+  }, [locateReq, project.parts, board.width, realBack, cancelAnim]);
+
   const zoomBy = useCallback((factor: number) => {
+    cancelAnim();
     setVb((v) => {
       const cx = v.x + v.w / 2, cy = v.y + v.h / 2;
       const w = Math.min(500, Math.max(8, v.w * factor));
@@ -72,7 +151,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       const h = v.h * f;
       return { x: cx - w / 2, y: cy - h / 2, w, h };
     });
-  }, []);
+  }, [cancelAnim]);
 
   // 키보드 단축키 (모달이 열려 있거나 캔버스가 숨겨져 있으면 무시, Ctrl/Cmd+R 등 브라우저 단축키 보존)
   useEffect(() => {
@@ -82,29 +161,37 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       if (!el || el.getBoundingClientRect().width < 10) return;
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        if (project.parts.length) { e.preventDefault(); setSelection(project.parts.map((p) => p.ref)); }
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
         if (selected) { e.preventDefault(); duplicatePart(selected); }
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === 'Escape') { setDrag(null); select(null); return; }
+      if (e.key === 'Escape') {
+        if (ruler) { setRuler(null); return; }
+        if (tool === 'ruler') { setTool('select'); return; }
+        setDrag(null); select(null); return;
+      }
+      if (!real && (e.key === 'm' || e.key === 'M')) { toggleRuler(); return; }
       if (e.key === 'f' || e.key === 'F' || e.key === '0') { fit(); return; }
       if (e.key === '=' || e.key === '+') { zoomBy(0.8); return; }
       if (e.key === '-') { zoomBy(1.25); return; }
-      if (!selected) return;
+      const refs = selectedRefs.length ? selectedRefs : (selected ? [selected] : []);
+      if (!refs.length) return;
       const step = e.shiftKey ? 4 : 1;
-      if (e.key === 'ArrowLeft') { e.preventDefault(); nudgePart(selected, realBack ? step : -step, 0); return; }
-      if (e.key === 'ArrowRight') { e.preventDefault(); nudgePart(selected, realBack ? -step : step, 0); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); nudgePart(selected, 0, -step); return; }
-      if (e.key === 'ArrowDown') { e.preventDefault(); nudgePart(selected, 0, step); return; }
-      if (e.key === 'r' || e.key === 'R') rotatePart(selected);
-      if (e.key === 'Delete' || e.key === 'Backspace') deletePart(selected);
+      if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeParts(refs, realBack ? step : -step, 0); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); nudgeParts(refs, realBack ? -step : step, 0); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); nudgeParts(refs, 0, -step); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); nudgeParts(refs, 0, step); return; }
+      if ((e.key === 'r' || e.key === 'R') && refs.length === 1) rotatePart(refs[0]);
+      if (e.key === 'Delete' || e.key === 'Backspace') deleteParts(refs);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selected, realBack, rotatePart, duplicatePart, deletePart, nudgePart, select, undo, redo, fit, zoomBy]);
+  }, [selected, selectedRefs, project.parts, real, realBack, tool, ruler, rotatePart, duplicatePart, deleteParts, nudgeParts, select, setSelection, setTool, toggleRuler, fit, zoomBy]);
 
   const toSvg = (e: { clientX: number; clientY: number }) => {
     const el = svgRef.current;
@@ -119,9 +206,10 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
     const p = toSvg(e);
     return realBack ? { x: board.width - p.x, y: p.y } : p;
   };
-  const pinch = usePinchZoom(toSvg, setVb, () => setDrag(null));
+  const pinch = usePinchZoom(toSvg, setVb, () => { cancelAnim(); setDrag(null); });
 
   const onWheel = (e: React.WheelEvent) => {
+    cancelAnim();
     setMenu(null);
     const p = toSvg(e);
     const k = Math.exp(e.deltaY * 0.0015);
@@ -133,12 +221,45 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   };
 
   // 드래그 중에는 로컬 좌표만 갱신해 전체 리렌더·DRC·저장 부하를 없애고, 놓을 때 한 번만 커밋
-  const displayParts = useMemo(
-    () => (drag?.kind === 'part' ? project.parts.map((p) => (p.ref === drag.ref ? { ...p, x: drag.x, y: drag.y } : p)) : project.parts),
-    [project.parts, drag],
-  );
+  const displayParts = useMemo(() => {
+    if (drag?.kind === 'part') {
+      return project.parts.map((p) => (p.ref === drag.ref ? { ...p, x: drag.x, y: drag.y } : p));
+    }
+    if (drag?.kind === 'parts') {
+      return project.parts.map((p) => {
+        const orig = drag.origins[p.ref];
+        return orig ? { ...p, x: snap(orig.x + drag.dx), y: snap(orig.y + drag.dy) } : p;
+      });
+    }
+    return project.parts;
+  }, [project.parts, drag]);
+
+  const pads = useMemo(() => displayParts.flatMap(placedPads), [displayParts]);
+
+  /** 측정 자 스냅: 패드 중심 → 보드 꼭짓점 → 0.5mm 격자 (Alt 누르면 자유 측정) */
+  const snapRulerPoint = (raw: { x: number; y: number }, free: boolean): { x: number; y: number; snapped: boolean } => {
+    if (free) return { x: Math.round(raw.x * 100) / 100, y: Math.round(raw.y * 100) / 100, snapped: false };
+    let best: { x: number; y: number } | null = null;
+    let bd = 1.1;
+    for (const pad of pads) {
+      const d = Math.hypot(pad.ax - raw.x, pad.ay - raw.y);
+      if (d < bd) { bd = d; best = { x: pad.ax, y: pad.ay }; }
+    }
+    if (best) return { x: Math.round(best.x * 100) / 100, y: Math.round(best.y * 100) / 100, snapped: true };
+    const corners: [number, number][] = [[0, 0], [board.width, 0], [0, board.height], [board.width, board.height]];
+    for (const [cx, cy] of corners) {
+      if (Math.hypot(cx - raw.x, cy - raw.y) < 1.0) return { x: cx, y: cy, snapped: true };
+    }
+    return { x: Math.round(raw.x * 2) / 2, y: Math.round(raw.y * 2) / 2, snapped: false };
+  };
 
   const onPointerMove = (e: React.PointerEvent) => {
+    if (isRuler && !drag) {
+      const sp = snapRulerPoint(toBoard(e), e.altKey);
+      setRulerHover(sp);
+      if (ruler?.active) setRuler((r) => (r ? { ...r, x2: sp.x, y2: sp.y } : null));
+      return;
+    }
     if (!drag) return;
     if (drag.kind === 'resize') {
       const p = toBoard(e);
@@ -147,6 +268,11 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       const nw = drag.edge === 's' ? drag.w : clampDim(p.x);
       const nh = drag.edge === 'e' ? drag.h : clampDim(p.y);
       if (nw !== drag.w || nh !== drag.h) setDrag({ ...drag, w: nw, h: nh });
+      return;
+    }
+    if (drag.kind === 'marquee') {
+      const p = toBoard(e);
+      setDrag({ ...drag, x2: p.x, y2: p.y });
       return;
     }
     if (drag.kind === 'wire') {
@@ -158,14 +284,21 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       const r = svgRef.current!.getBoundingClientRect();
       const scale = Math.max(vb.w / Math.max(1, r.width), vb.h / Math.max(1, r.height));
       setVb((v) => ({ ...v, x: drag.vx - (e.clientX - drag.sx) * scale, y: drag.vy - (e.clientY - drag.sy) * scale }));
+    } else if (drag.kind === 'parts') {
+      const p = toBoard(e);
+      const anchorOrig = drag.origins[drag.anchorRef];
+      if (!anchorOrig) return;
+      const nx = snap(anchorOrig.x + (p.x - drag.sx));
+      const ny = snap(anchorOrig.y + (p.y - drag.sy));
+      const ndx = nx - anchorOrig.x;
+      const ndy = ny - anchorOrig.y;
+      if (ndx !== drag.dx || ndy !== drag.dy) setDrag({ ...drag, dx: ndx, dy: ndy });
     } else {
       const p = toBoard(e);
       const nx = snap(p.x - drag.dx), ny = snap(p.y - drag.dy);
       if (nx !== drag.x || ny !== drag.y) setDrag({ ...drag, x: nx, y: ny });
     }
   };
-
-  const pads = useMemo(() => displayParts.flatMap(placedPads), [displayParts]);
 
   /** 이 위치에 있는 패드 (끌기 중 놓을 곳). 다른 부품의 패드가 겹치면 가까운 쪽 */
   const padAt = (x: number, y: number, except?: PlacedPad): PlacedPad | null => {
@@ -182,16 +315,46 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   const wireTarget = drag?.kind === 'wire' ? padAt(drag.x, drag.y, drag.from) : null;
 
   const onPointerUp = (e: React.PointerEvent) => {
+    if (isRuler && ruler?.active && rulerDownPx.current) {
+      const movedPx = Math.hypot(e.clientX - rulerDownPx.current.x, e.clientY - rulerDownPx.current.y);
+      rulerDownPx.current = null;
+      // 드래그로 뗐으면 즉시 측정 완료, 단순 클릭이었으면 두 번째 클릭까지 active 유지
+      if (movedPx >= 6) {
+        const sp = snapRulerPoint(toBoard(e), e.altKey);
+        setRuler({ ...ruler, x2: sp.x, y2: sp.y, active: false });
+      }
+      return;
+    }
     if (drag?.kind === 'resize') {
       if (drag.w !== board.width || drag.h !== board.height) setBoard(drag.w, drag.h);
+    } else if (drag?.kind === 'marquee') {
+      const x1 = Math.min(drag.x1, drag.x2), x2 = Math.max(drag.x1, drag.x2);
+      const y1 = Math.min(drag.y1, drag.y2), y2 = Math.max(drag.y1, drag.y2);
+      const hit = project.parts
+        .filter((part) => {
+          const b = partBox(part);
+          return b.x2 >= x1 && b.x1 <= x2 && b.y2 >= y1 && b.y1 <= y2;
+        })
+        .map((p) => p.ref);
+      setSelection(drag.additive ? [...selectedRefs, ...hit] : hit);
     } else if (drag?.kind === 'wire') {
       const t = padAt(drag.x, drag.y, drag.from);
       if (t) connectSchPins({ ref: drag.from.ref, name: drag.from.pin }, { ref: t.ref, name: t.pin });
       // 끌지 않고 눌렀다 떼면(탭) 패드 메뉴 — 터치 화면에서 연결 끊기
       else if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < TAP_PX) setMenu({ x: e.clientX, y: e.clientY, pad: drag.from });
+    } else if (drag?.kind === 'parts') {
+      if (drag.dx !== 0 || drag.dy !== 0) {
+        const positions: Record<string, { x: number; y: number }> = {};
+        for (const [ref, orig] of Object.entries(drag.origins)) {
+          positions[ref] = { x: snap(orig.x + drag.dx), y: snap(orig.y + drag.dy) };
+        }
+        moveParts(positions, true);
+      }
     } else if (drag?.kind === 'part') {
       const orig = project.parts.find((p) => p.ref === drag.ref);
       if (orig && (orig.x !== drag.x || orig.y !== drag.y)) movePart(drag.ref, drag.x, drag.y, true);
+    } else if (drag?.kind === 'pan') {
+      if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) select(null);
     }
     setDrag(null);
   };
@@ -263,7 +426,8 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
 
   const minor = 1.27;
   const gridStep = vb.w > 150 ? minor * 4 : minor * 2;
-  const selectedPart = selected ? project.parts.find((p) => p.ref === selected) : undefined;
+  const selectedSet = useMemo(() => new Set(selectedRefs.length ? selectedRefs : (selected ? [selected] : [])), [selectedRefs, selected]);
+  const selectedPart = selectedSet.size === 1 && selected ? project.parts.find((p) => p.ref === selected) : undefined;
   const zoomPct = Math.round((baseW / Math.max(1, vb.w)) * 100);
   const trackLayers: ('top' | 'bottom')[] = real ? [realBack ? 'bottom' : 'top'] : ['bottom', 'top'];
 
@@ -271,16 +435,33 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
     <>
     <svg
       ref={svgRef}
-      className="pcb-canvas"
+      className={`pcb-canvas ${isRuler ? 'ruler-mode' : ''}`}
       viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
       onWheel={onWheel}
       {...pinch}
       onPointerDown={(e) => {
+        cancelAnim();
+        if (isRuler && e.button === 0) {
+          setMenu(null);
+          const sp = snapRulerPoint(toBoard(e), e.altKey);
+          if (ruler?.active) {
+            setRuler({ ...ruler, x2: sp.x, y2: sp.y, active: false });
+            rulerDownPx.current = null;
+          } else {
+            setRuler({ x1: sp.x, y1: sp.y, x2: sp.x, y2: sp.y, active: true });
+            rulerDownPx.current = { x: e.clientX, y: e.clientY };
+          }
+          return;
+        }
         if (e.button !== 0 && e.button !== 1) return;
         e.currentTarget.setPointerCapture?.(e.pointerId);
-        setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, vx: vb.x, vy: vb.y });
         setMenu(null);
-        select(null);
+        if (!real && e.button === 0 && e.shiftKey) {
+          const p = toBoard(e);
+          setDrag({ kind: 'marquee', x1: p.x, y1: p.y, x2: p.x, y2: p.y, additive: selectedSet.size > 0 });
+          return;
+        }
+        setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, vx: vb.x, vy: vb.y });
       }}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -370,27 +551,62 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
 
       {/* 부품 (실물 뒷면에서는 앞면 실크스크린을 감춤) */}
       {partRender.map(({ part, def, box, refStrokes, pinLabelStrokes, silk, valY }) => {
-        const isSel = part.ref === selected;
+        const isSel = selectedSet.has(part.ref);
         const hasErr = !real && errorRefs.has(part.ref);
         return (
           <g
             key={part.ref}
             className="part"
             onPointerDown={(e) => {
+              if (isRuler) return;
               e.stopPropagation();
               if (e.button !== 0) return;
+              if (!real && e.shiftKey) {
+                toggleSelect(part.ref);
+                return;
+              }
+              const p = toBoard(e);
+              // 이미 다중 선택된 부품 중 하나를 끌면 선택된 잠금 해제 부품 전체를 함께 이동
+              if (!real && selectedSet.size > 1 && selectedSet.has(part.ref)) {
+                const origins: Record<string, { x: number; y: number }> = {};
+                for (const pt of project.parts) {
+                  if (selectedSet.has(pt.ref) && !pt.locked) origins[pt.ref] = { x: pt.x, y: pt.y };
+                }
+                const anchorRef = origins[part.ref] ? part.ref : Object.keys(origins)[0];
+                if (!anchorRef) return;
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                setDrag({ kind: 'parts', anchorRef, sx: p.x, sy: p.y, dx: 0, dy: 0, origins });
+                return;
+              }
               select(part.ref);
               if (part.locked) return;
               e.currentTarget.setPointerCapture?.(e.pointerId);
-              const p = toBoard(e);
               setDrag({ kind: 'part', ref: part.ref, dx: p.x - part.x, dy: p.y - part.y, x: part.x, y: part.y });
             }}
-            onDoubleClick={(e) => { e.stopPropagation(); if (!part.locked) rotatePart(part.ref); }}
+            onDoubleClick={(e) => {
+              if (isRuler) return;
+              e.stopPropagation();
+              if (!part.locked) rotatePart(part.ref);
+            }}
           >
+            {pulseRef === part.ref && (
+              <rect
+                className="locate-ring"
+                x={box.x1 - 1.2}
+                y={box.y1 - 1.2}
+                width={box.x2 - box.x1 + 2.4}
+                height={box.y2 - box.y1 + 2.4}
+                rx={0.8}
+                fill="none"
+                stroke="#ff9e29"
+                strokeWidth={0.35}
+                pointerEvents="none"
+              />
+            )}
             <rect x={box.x1} y={box.y1} width={box.x2 - box.x1} height={box.y2 - box.y1}
-              fill={isSel ? 'rgba(255,158,41,0.10)' : hasErr ? 'rgba(230,115,127,0.14)' : 'transparent'}
+              fill={isSel ? 'rgba(255,158,41,0.12)' : hasErr ? 'rgba(230,115,127,0.14)' : 'transparent'}
               stroke={isSel ? '#ff9e29' : hasErr ? '#e6737f' : !real && part.locked ? '#38bdf8' : 'none'}
-              strokeWidth={hasErr ? 0.28 : 0.2}
+              strokeWidth={hasErr ? 0.28 : 0.22}
               strokeDasharray={isSel || hasErr ? '0.6 0.4' : !real && part.locked ? '0.35 0.35' : undefined} />
             {show.silk && !realBack && silk.map((s, i) => (
               s.kind === 'line'
@@ -424,6 +640,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
             key={`${p.ref}.${p.num}`}
             className="pcb-pad"
             onPointerDown={(e) => {
+              if (isRuler) return;
               e.stopPropagation();
               if (e.button !== 0) return;
               if (e.altKey) { disconnectSchPin({ ref: p.ref, name: p.pin }); return; }
@@ -431,8 +648,8 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
               setMenu(null);
               setDrag({ kind: 'wire', from: p, x: p.ax, y: p.ay, sx: e.clientX, sy: e.clientY });
             }}
-            onPointerEnter={() => net && setHighlightNet(net)}
-            onPointerLeave={() => setHighlightNet(null)}
+            onPointerEnter={() => !isRuler && net && setHighlightNet(net)}
+            onPointerLeave={() => !isRuler && setHighlightNet(null)}
           >
             <title>{tr('canvas.pinTitle', { pin: `${p.ref}.${p.pin}`, net: net ? ` · ${net}` : '' })}</title>
             {p.shape === 'circle' ? (
@@ -457,6 +674,86 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
         </g>
       )}
 
+      {/* 다중 선택 드래그 박스 (Shift+드래그) */}
+      {drag?.kind === 'marquee' && (
+        <rect
+          x={Math.min(drag.x1, drag.x2)}
+          y={Math.min(drag.y1, drag.y2)}
+          width={Math.abs(drag.x2 - drag.x1)}
+          height={Math.abs(drag.y2 - drag.y1)}
+          fill="rgba(255, 158, 41, 0.12)"
+          stroke="#ff9e29"
+          strokeWidth={Math.max(0.18, vb.w * 0.0025)}
+          strokeDasharray="0.9 0.5"
+          pointerEvents="none"
+        />
+      )}
+
+      {/* 2D PCB 측정 자 (Ruler) 오버레이 */}
+      {isRuler && rulerHover && (
+        <g pointerEvents="none">
+          <circle
+            cx={rulerHover.x}
+            cy={rulerHover.y}
+            r={Math.max(0.45, vb.w * 0.008)}
+            fill="none"
+            stroke={rulerHover.snapped ? '#38bdf8' : '#94a3b8'}
+            strokeWidth={Math.max(0.15, vb.w * 0.0022)}
+          />
+        </g>
+      )}
+      {isRuler && ruler && (() => {
+        const dx = ruler.x2 - ruler.x1;
+        const dy = ruler.y2 - ruler.y1;
+        const dist = Math.hypot(dx, dy);
+        const angle = ((Math.atan2(dy, dx) * 180) / Math.PI).toFixed(1);
+        const mx = (ruler.x1 + ruler.x2) / 2;
+        const my = (ruler.y1 + ruler.y2) / 2;
+        const sw = Math.max(0.18, vb.w * 0.0028);
+        const fs = Math.max(1.3, vb.w * 0.02);
+        const ch = Math.max(0.6, vb.w * 0.01);
+        const label = `${dist.toFixed(2)} mm (ΔX ${Math.abs(dx).toFixed(2)} · ΔY ${Math.abs(dy).toFixed(2)} · ${angle}°)`;
+        const boxW = label.length * fs * 0.56 + fs * 1.1;
+        const boxH = fs * 1.85;
+        return (
+          <g className="ruler-overlay" pointerEvents="none">
+            {dist > 0.05 && (
+              <>
+                <line x1={ruler.x1} y1={ruler.y1} x2={ruler.x2} y2={ruler.y1} stroke="#38bdf8" strokeOpacity={0.5} strokeWidth={sw * 0.75} strokeDasharray={`${sw * 3} ${sw * 2.5}`} />
+                <line x1={ruler.x2} y1={ruler.y1} x2={ruler.x2} y2={ruler.y2} stroke="#38bdf8" strokeOpacity={0.5} strokeWidth={sw * 0.75} strokeDasharray={`${sw * 3} ${sw * 2.5}`} />
+                <line x1={ruler.x1} y1={ruler.y1} x2={ruler.x2} y2={ruler.y2} stroke="#38bdf8" strokeWidth={sw * 1.2} strokeLinecap="round" />
+              </>
+            )}
+            <path d={`M${ruler.x1 - ch} ${ruler.y1}H${ruler.x1 + ch}M${ruler.x1} ${ruler.y1 - ch}V${ruler.y1 + ch}`} stroke="#38bdf8" strokeWidth={sw} />
+            <circle cx={ruler.x1} cy={ruler.y1} r={sw * 1.7} fill="#38bdf8" />
+            <path d={`M${ruler.x2 - ch} ${ruler.y2}H${ruler.x2 + ch}M${ruler.x2} ${ruler.y2 - ch}V${ruler.y2 + ch}`} stroke="#ff9e29" strokeWidth={sw} />
+            <circle cx={ruler.x2} cy={ruler.y2} r={sw * 1.7} fill="#ff9e29" />
+            <rect
+              x={mx - boxW / 2}
+              y={my - boxH - fs * 0.55}
+              width={boxW}
+              height={boxH}
+              rx={fs * 0.35}
+              fill="rgba(18, 20, 26, 0.9)"
+              stroke="#38bdf8"
+              strokeWidth={sw * 0.8}
+            />
+            <text
+              x={mx}
+              y={my - boxH / 2 - fs * 0.55}
+              fill="#e2f3ff"
+              fontSize={fs}
+              fontFamily="var(--mono)"
+              fontWeight={600}
+              textAnchor="middle"
+              dominantBaseline="middle"
+            >
+              {label}
+            </text>
+          </g>
+        );
+      })()}
+
       {/* 래츠네스트 */}
       {show.ratsnest && ratsnest.map((l, i) => (
         <line key={`rn${i}`} x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} stroke="#facc15" strokeWidth={0.15} strokeDasharray="0.5 0.4" opacity={0.9} pointerEvents="none" />
@@ -471,7 +768,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       </g>
 
       {/* 보드 크기 드래그 조절 핸들 (편집 보기) */}
-      {!real && (() => {
+      {!real && !isRuler && (() => {
         const dispW = drag?.kind === 'resize' ? drag.w : board.width;
         const dispH = drag?.kind === 'resize' ? drag.h : board.height;
         const hs = Math.min(2.6, Math.max(1.1, vb.w * 0.018));
@@ -537,16 +834,29 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
         );
       })()}
     </svg>
+    {isRuler && (
+      <div className="ruler-banner" role="status">
+        <Icon name="ruler" size={13} />
+        <span>{tr('ruler.hint')}</span>
+        <button type="button" className="ghost small" onClick={() => setTool('select')} aria-label={tr('common.close')}>
+          <Icon name="close" size={12} />
+        </button>
+      </div>
+    )}
     <CanvasHud
       zoomPct={zoomPct}
       onZoomIn={() => zoomBy(0.8)}
       onZoomOut={() => zoomBy(1.25)}
       onFit={fit}
       selectedPart={selectedPart}
+      selectedCount={selectedSet.size}
+      onAlign={selectedSet.size > 1 ? (mode) => alignParts([...selectedSet], mode) : undefined}
+      onDeleteAll={selectedSet.size > 1 ? () => deleteParts([...selectedSet]) : undefined}
+      onClearSel={selectedSet.size > 1 ? () => select(null) : undefined}
       onRotate={selectedPart ? () => rotatePart(selectedPart.ref) : undefined}
       onToggleLock={selectedPart ? () => toggleLockPart(selectedPart.ref) : undefined}
       onDuplicate={selectedPart ? () => duplicatePart(selectedPart.ref) : undefined}
-      onDelete={selectedPart ? () => deletePart(selectedPart.ref) : undefined}
+      onDelete={selectedPart ? () => deleteParts([selectedPart.ref]) : undefined}
       realBack={realBack}
       onFlipBack={toggleRealSide}
     />

@@ -718,3 +718,99 @@ test('board resizing: preserves tracks when enlarging without holes, clears when
   assert.deepEqual(useStore.getState().project.board, { width: 12, height: 12 });
   assert.equal(useStore.getState().project.tracks.length, 0);
 });
+
+test('UI/store fixes: setNetWidth preserves other nets, highlightNet clears on edits/stage change, and trimMessages cleans retries', () => {
+  const { project } = buildFromCircuit(blank({ pour: true }), EXAMPLES[1].circuit);
+  useStore.getState().loadProject(project);
+  const otherTracksBefore = useStore.getState().project.tracks.filter((tr) => tr.net !== 'OUT');
+  assert.ok(otherTracksBefore.length > 0);
+
+  // 단일 넷 폭 변경 시 다른 넷 배선이 초기화되지 않아야 함
+  useStore.getState().setNetWidth('OUT', 0.8);
+  const after = useStore.getState().project;
+  assert.equal(after.nets.find((n) => n.name === 'OUT')?.width, 0.8);
+  assert.equal(after.tracks.filter((tr) => tr.net !== 'OUT').length, otherTracksBefore.length);
+  assert.ok(after.tracks.some((tr) => tr.net === 'OUT' && tr.width === 0.8));
+
+  // highlightNet이 stage 전환·undo·부품 삭제 시 잔존하지 않아야 함
+  useStore.getState().setHighlightNet('OUT');
+  assert.equal(useStore.getState().highlightNet, 'OUT');
+  useStore.getState().setStage('sch');
+  assert.equal(useStore.getState().highlightNet, null);
+
+  useStore.getState().setHighlightNet('OUT');
+  useStore.getState().undo();
+  assert.equal(useStore.getState().highlightNet, null);
+
+  const firstRef = useStore.getState().project.parts[0].ref;
+  useStore.getState().setHighlightNet('OUT');
+  useStore.getState().deletePart(firstRef);
+  assert.equal(useStore.getState().highlightNet, null);
+
+  // trimMessages로 재시도 시 이전 오류 말풍선 깔끔히 제거
+  useStore.getState().clearChat();
+  useStore.getState().pushMessage({ role: 'user', content: 'LED 1개' });
+  useStore.getState().pushMessage({ role: 'assistant', content: '오류', error: true });
+  assert.equal(useStore.getState().messages.length, 2);
+  useStore.getState().trimMessages(1);
+  assert.equal(useStore.getState().messages.length, 1);
+  assert.equal(useStore.getState().messages[0].content, 'LED 1개');
+});
+
+test('v1.10: multi-select, batch move/nudge/align/distribute/delete, ruler toggle, and locatePart', () => {
+  const proj = blank({
+    board: { width: 80, height: 60 },
+    parts: [
+      { ref: 'R1', type: 'resistor', value: '1kΩ', x: 10, y: 12, rot: 0 },
+      { ref: 'R2', type: 'resistor', value: '1kΩ', x: 25, y: 24, rot: 0 },
+      { ref: 'R3', type: 'resistor', value: '1kΩ', x: 50, y: 36, rot: 0 },
+      { ref: 'R4', type: 'resistor', value: '1kΩ', x: 60, y: 40, rot: 0, locked: true },
+    ],
+  });
+  useStore.getState().loadProject(proj);
+
+  // 다중 선택 toggleSelect / setSelection
+  useStore.getState().select('R1');
+  useStore.getState().toggleSelect('R2');
+  useStore.getState().toggleSelect('R3');
+  assert.deepEqual(useStore.getState().selectedRefs, ['R1', 'R2', 'R3']);
+  assert.equal(useStore.getState().selected, 'R3');
+
+  // 상단 정렬: R1, R2, R3의 box.y1이 동일해져야 함
+  useStore.getState().alignParts(['R1', 'R2', 'R3'], 'top');
+  const afterTop = useStore.getState().project.parts;
+  const topY1 = partBox(afterTop.find((p) => p.ref === 'R1')!).y1;
+  assert.ok(Math.abs(partBox(afterTop.find((p) => p.ref === 'R2')!).y1 - topY1) < 0.02);
+  assert.ok(Math.abs(partBox(afterTop.find((p) => p.ref === 'R3')!).y1 - topY1) < 0.02);
+
+  // 가로 균등 배치: R1(10) ~ R3(50) 사이 R2가 정확히 30mm에 위치해야 함
+  useStore.getState().alignParts(['R1', 'R2', 'R3'], 'distributeX');
+  assert.equal(useStore.getState().project.parts.find((p) => p.ref === 'R2')!.x, 30);
+
+  // 잠긴 부품(R4)은 일괄 이동(nudgeParts)에서 고정 유지
+  useStore.getState().nudgeParts(['R1', 'R4'], 2, 0);
+  assert.equal(useStore.getState().project.parts.find((p) => p.ref === 'R4')!.x, 60);
+  assert.ok(useStore.getState().project.parts.find((p) => p.ref === 'R1')!.x > 10);
+
+  // Locate 요청 시 단일 선택 + locateReq tick 증가
+  useStore.getState().locatePart('R2');
+  assert.equal(useStore.getState().selected, 'R2');
+  assert.deepEqual(useStore.getState().selectedRefs, ['R2']);
+  assert.equal(useStore.getState().locateReq?.ref, 'R2');
+
+  // 측정 자 도구 토글 & 3D/회로도 전환 시 자동 해제
+  useStore.getState().toggleRuler();
+  assert.equal(useStore.getState().tool, 'ruler');
+  assert.equal(useStore.getState().stage, 'pcb');
+  assert.equal(useStore.getState().view, 'edit');
+  useStore.getState().setView('real');
+  assert.equal(useStore.getState().tool, 'select');
+
+  // 일괄 삭제 (deleteParts) + 1회 undo 복원
+  useStore.getState().deleteParts(['R1', 'R2']);
+  assert.deepEqual(useStore.getState().project.parts.map((p) => p.ref), ['R3', 'R4']);
+  useStore.getState().undo();
+  assert.equal(useStore.getState().project.parts.length, 4);
+});
+
+
