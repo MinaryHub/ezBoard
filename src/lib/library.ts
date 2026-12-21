@@ -1,214 +1,13 @@
 // 부품 라이브러리: 초보자가 손으로 납땜하기 쉬운 스루홀(THT) 부품 위주.
 import type { Part } from '../types';
+import {
+  dip, header, header2x, inline, jstXh, line, module2, namedHeader, nano,
+  radial, rect, tactile, to220, to92, twoPinAxial,
+  type Footprint, type KeepoutZone, type Pad, type PartDef, type SilkShape,
+} from './footprints';
+import { EXTRA_PARTS } from './libraryCatalog';
 
-export interface Pad {
-  num: number;
-  pin: string;            // 핀 이름. 같은 이름의 패드는 내부적으로 연결된 것으로 취급
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  shape: 'circle' | 'rect' | 'oval';
-  drill: number;          // 스루홀 드릴 지름 (mm)
-}
-
-export type SilkShape =
-  | { kind: 'line'; x1: number; y1: number; x2: number; y2: number }
-  | { kind: 'circle'; x: number; y: number; r: number };
-
-export interface KeepoutZone {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  reason: string;
-}
-
-export interface Footprint {
-  name: string;
-  pads: Pad[];
-  silk: SilkShape[];
-  w: number;              // 점유 영역 (courtyard) 크기
-  h: number;
-  /** 보드 실크스크린에 핀 이름(VCC, GND 등)을 함께 인쇄 */
-  pinLabels?: boolean;
-  /** 구리 채우기·배선 금지 영역 (예: ESP32 Wi-Fi 안테나) */
-  keepout?: KeepoutZone[];
-}
-
-export interface PartDef {
-  type: string;
-  name: string;           // 한국어 이름
-  category: string;
-  prefix: string;         // 기본 참조 접두사
-  defaultValue: string;
-  desc: string;           // 초보자용 설명
-  pinHelp?: string;       // 핀 설명
-  footprint: Footprint;
-}
-
-const PAD = 1.8;
-const DRILL = 0.9;
-
-function line(x1: number, y1: number, x2: number, y2: number): SilkShape {
-  return { kind: 'line', x1, y1, x2, y2 };
-}
-function rect(cx: number, cy: number, w: number, h: number): SilkShape[] {
-  const l = cx - w / 2, r = cx + w / 2, t = cy - h / 2, b = cy + h / 2;
-  return [line(l, t, r, t), line(r, t, r, b), line(r, b, l, b), line(l, b, l, t)];
-}
-
-/** 일렬로 늘어선 스루홀 패드 (가로 방향, 중심 정렬) */
-function inline(pins: string[], pitch: number, pad = PAD, drill = DRILL): Pad[] {
-  const n = pins.length;
-  return pins.map((pin, i) => ({
-    num: i + 1,
-    pin,
-    x: (i - (n - 1) / 2) * pitch,
-    y: 0,
-    w: pad,
-    h: pad,
-    shape: i === 0 ? 'rect' : 'circle',
-    drill,
-  }));
-}
-
-/** DIP 패키지 (300mil). 1번 핀은 왼쪽 아래, 반시계 방향 */
-function dip(pins: string[], rowSpacing = 7.62): Footprint {
-  const n = pins.length;
-  const half = n / 2;
-  const pads: Pad[] = pins.map((pin, i) => {
-    const bottom = i < half;
-    const idx = bottom ? i : n - 1 - i;
-    return {
-      num: i + 1,
-      pin,
-      x: (idx - (half - 1) / 2) * 2.54,
-      y: bottom ? rowSpacing / 2 : -rowSpacing / 2,
-      w: 1.6,
-      h: 2.0,
-      shape: i === 0 ? 'rect' : 'oval',
-      drill: 0.8,
-    };
-  });
-  const bw = half * 2.54 + 0.4;
-  const bh = rowSpacing - 2.6;
-  const silk = [...rect(0, 0, bw, bh), { kind: 'circle', x: -bw / 2, y: 0, r: 0.8 } as SilkShape];
-  return { name: `DIP-${n}`, pads, silk, w: bw + 1, h: rowSpacing + 2.4 };
-}
-
-function twoPinAxial(a: string, b: string, pitch: number, bodyW: number, bodyH: number, band = false): Footprint {
-  const pads = inline([a, b], pitch);
-  const silk = [
-    ...rect(0, 0, bodyW, bodyH),
-    line(-pitch / 2 + 1.1, 0, -bodyW / 2, 0),
-    line(bodyW / 2, 0, pitch / 2 - 1.1, 0),
-  ];
-  if (band) silk.push(line(-bodyW / 2 + 0.8, -bodyH / 2, -bodyW / 2 + 0.8, bodyH / 2));
-  return { name: `Axial_P${pitch}`, pads, silk, w: pitch + PAD + 0.6, h: Math.max(bodyH, PAD) + 0.8 };
-}
-
-function radial(a: string, b: string, pitch: number, r: number, plusMark = false): Footprint {
-  const pads = inline([a, b], pitch);
-  const silk: SilkShape[] = [{ kind: 'circle', x: 0, y: 0, r }];
-  if (plusMark) {
-    const px = -r - 0.9, py = -r + 0.6;
-    silk.push(line(px - 0.5, py, px + 0.5, py), line(px, py - 0.5, px, py + 0.5));
-  }
-  return { name: `Radial_D${r * 2}`, pads, silk, w: r * 2 + (plusMark ? 3.0 : 1), h: r * 2 + 1 };
-}
-
-function header(n: number): Footprint {
-  const pins = Array.from({ length: n }, (_, i) => String(i + 1));
-  const pads = inline(pins, 2.54, 1.7, 1.0);
-  const w = n * 2.54;
-  return { name: `PinHeader_1x${n}`, pads, silk: rect(0, 0, w, 2.54), w: w + 0.6, h: 3.2 };
-}
-
-function to92(pins: string[]): Footprint {
-  const pads = inline(pins, 2.54, 1.6, 0.8);
-  const silk: SilkShape[] = [line(-2.4, 1.6, 2.4, 1.6), { kind: 'circle', x: 0, y: 0, r: 2.6 }];
-  return { name: 'TO-92', pads, silk, w: 7, h: 6 };
-}
-
-function to220(pins: string[]): Footprint {
-  const pads = inline(pins, 2.54, 1.9, 1.1);
-  return { name: 'TO-220', pads, silk: [...rect(0, 0, 10.2, 4.6), line(-5.1, -1.3, 5.1, -1.3)], w: 11, h: 5.4 };
-}
-
-function tactile(): Footprint {
-  const p = (num: number, pin: string, x: number, y: number): Pad => ({
-    num, pin, x, y, w: 2, h: 2, shape: num === 1 ? 'rect' : 'circle', drill: 1.0,
-  });
-  return {
-    name: 'SW_Tactile_6mm',
-    pads: [p(1, '1', -3.25, -2.25), p(2, '1', 3.25, -2.25), p(3, '2', -3.25, 2.25), p(4, '2', 3.25, 2.25)],
-    silk: [...rect(0, 0, 6, 6), { kind: 'circle', x: 0, y: 0, r: 1.8 }],
-    w: 8.8, h: 7,
-  };
-}
-
-function nano(): Footprint {
-  const left = ['D13', '3V3', 'AREF', 'A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', '5V', 'RST', 'GND', 'VIN'];
-  const right = ['D12', 'D11', 'D10', 'D9', 'D8', 'D7', 'D6', 'D5', 'D4', 'D3', 'D2', 'GND', 'RST', 'D0', 'D1'];
-  const pads: Pad[] = [];
-  left.forEach((pin, i) => pads.push({ num: i + 1, pin, x: -7.62, y: (i - 7) * 2.54, w: 1.7, h: 1.7, shape: i === 0 ? 'rect' : 'circle', drill: 1.0 }));
-  right.forEach((pin, i) => pads.push({ num: 16 + i, pin, x: 7.62, y: (i - 7) * 2.54, w: 1.7, h: 1.7, shape: 'circle', drill: 1.0 }));
-  return {
-    name: 'Arduino_Nano',
-    pads,
-    silk: [...rect(0, 0, 18, 43.2), ...rect(0, -20, 7.6, 6)],
-    w: 18.6, h: 46.6,
-  };
-}
-
-/** 두 줄 핀 모듈 (아래쪽에서 본 핀 배치가 아닌, 위에서 본 배치). left/right는 위→아래 순서 */
-function module2(name: string, left: string[], right: string[], rowSpacing: number, bodyW: number, bodyH: number, offsetY = 0): Footprint {
-  const pads: Pad[] = [];
-  const n = left.length;
-  left.forEach((pin, i) => pads.push({ num: i + 1, pin, x: -rowSpacing / 2, y: (i - (n - 1) / 2) * 2.54 + offsetY, w: 1.7, h: 1.7, shape: i === 0 ? 'rect' : 'circle', drill: 1.0 }));
-  // 오른쪽 줄 번호는 아래에서 위로 이어진다 (DIP처럼)
-  const m = right.length;
-  right.forEach((pin, i) => pads.push({ num: n + m - i, pin, x: rowSpacing / 2, y: (i - (m - 1) / 2) * 2.54 + offsetY, w: 1.7, h: 1.7, shape: 'circle', drill: 1.0 }));
-  pads.sort((a, b) => a.num - b.num);
-  return { name, pads, silk: rect(0, 0, bodyW, bodyH), w: bodyW + 0.6, h: bodyH + 0.6 };
-}
-
-/** 이름 붙은 핀 헤더 (모듈 연결용 — 보드 실크스크린에 핀 이름 인쇄) */
-function namedHeader(pins: string[], name: string): Footprint {
-  return { ...header(pins.length), name, pads: inline(pins, 2.54, 1.7, 1.0), pinLabels: true };
-}
-
-/** JST-XH 2.5mm 슈라우드 커넥터 (극성 노치 표시 포함) */
-function jstXh(n: number): Footprint {
-  const pins = Array.from({ length: n }, (_, i) => String(i + 1));
-  const pads = inline(pins, 2.5, 1.7, 0.9);
-  const bw = n * 2.5 + 2.4;
-  const bh = 5.8;
-  const silk: SilkShape[] = [
-    ...rect(0, 0, bw, bh),
-    // 상단 극성 노치 표시
-    line(-bw / 4, -bh / 2, -bw / 4, -bh / 2 + 1.1),
-    line(bw / 4, -bh / 2, bw / 4, -bh / 2 + 1.1),
-    line(-bw / 4, -bh / 2 + 1.1, bw / 4, -bh / 2 + 1.1),
-  ];
-  return { name: `JST_XH_1x${n}`, pads, silk, w: bw + 0.8, h: bh + 0.8 };
-}
-
-/** 2열 핀 헤더 (2×cols, 2.54mm 격자) */
-function header2x(cols: number): Footprint {
-  const pads: Pad[] = [];
-  for (let c = 0; c < cols; c++) {
-    const x = (c - (cols - 1) / 2) * 2.54;
-    const n1 = c * 2 + 1;
-    const n2 = c * 2 + 2;
-    pads.push({ num: n1, pin: String(n1), x, y: -1.27, w: 1.7, h: 1.7, shape: n1 === 1 ? 'rect' : 'circle', drill: 1.0 });
-    pads.push({ num: n2, pin: String(n2), x, y: 1.27, w: 1.7, h: 1.7, shape: 'circle', drill: 1.0 });
-  }
-  const bw = cols * 2.54;
-  const bh = 5.08;
-  return { name: `PinHeader_2x${cols}`, pads, silk: rect(0, 0, bw, bh), w: bw + 0.6, h: bh + 0.8 };
-}
+export type { Footprint, KeepoutZone, Pad, PartDef, SilkShape };
 
 const defs: PartDef[] = [
   {
@@ -530,6 +329,237 @@ const defs: PartDef[] = [
     pinHelp: '1~8 (윗줄 1,3,5,7 / 아랫줄 2,4,6,8)',
     footprint: header2x(4),
   },
+  // ── v1.11 확장 부품 (22종: 총 74종) ──
+  {
+    type: 'inductor', name: '인덕터 (코일)', category: '기본 부품', prefix: 'L', defaultValue: '100uH',
+    desc: '전류 변화를 부드럽게 만들고 노이즈 필터나 DC-DC 회로에 쓰이는 코일 부품입니다. 방향이 없습니다.',
+    pinHelp: '1, 2 (방향 없음)',
+    footprint: { ...twoPinAxial('1', '2', 10.16, 6.8, 3.0), name: 'L_Axial_P10.16' },
+  },
+  {
+    type: 'schottky', name: '쇼트키 다이오드', category: '기본 부품', prefix: 'D', defaultValue: '1N5819',
+    desc: '일반 다이오드보다 전압 강하(약 0.3V)가 작고 반응이 빨라 전원 역류 방지·스위칭 회로에 좋아요. 띠 쪽이 K입니다.',
+    pinHelp: 'A = 애노드, K = 캐소드(띠 표시)',
+    footprint: { ...twoPinAxial('K', 'A', 10.16, 5.6, 2.8, true), name: 'D_Schottky_P10.16' },
+  },
+  {
+    type: 'led_3mm', name: 'LED (3mm 소형)', category: '기본 부품', prefix: 'LED', defaultValue: '초록',
+    desc: '공간을 적게 차지하는 3mm 상태 표시용 LED입니다. 반드시 직렬 저항과 함께 연결하세요.',
+    pinHelp: 'A = 애노드(+, 긴 다리), K = 캐소드(-, 짧은 다리)',
+    footprint: {
+      name: 'LED_D3.0mm',
+      pads: inline(['K', 'A'], 2.54, 1.6, 0.8),
+      silk: [
+        { kind: 'circle', x: 0, y: 0, r: 2.0 },
+        line(-1.6, -1.1, -1.6, 1.1),
+        line(2.2, -1.6, 2.8, -1.6),
+        line(2.5, -1.9, 2.5, -1.3),
+      ],
+      w: 6.8,
+      h: 5.4,
+    },
+  },
+  {
+    type: 'pmos_power', name: 'P-MOSFET (전력용)', category: '반도체', prefix: 'Q', defaultValue: 'IRF9540',
+    desc: '전원(+) 쪽(하이사이드)을 스위칭하거나 역전압 보호 회로에 쓰는 전력용 P채널 MOSFET입니다.',
+    pinHelp: 'G = 게이트, D = 드레인(부하 쪽), S = 소스(+ 전원 쪽)',
+    footprint: to220(['G', 'D', 'S']),
+  },
+  {
+    type: 'optocoupler', name: '포토커플러 (절연)', category: '반도체', prefix: 'U', defaultValue: 'PC817',
+    desc: '내부 LED와 포토트랜지스터로 두 회로를 전기적으로 안전하게 분리(절연)해 신호를 전달합니다.',
+    pinHelp: '1 A(LED +), 2 K(LED -), 3 E(출력 이미터), 4 C(출력 컬렉터)',
+    footprint: { ...dip(['A', 'K', 'E', 'C']), name: 'DIP-4_Optocoupler' },
+  },
+  {
+    type: 'bridge_rect', name: '브리지 정류기', category: '반도체', prefix: 'D', defaultValue: 'W04G',
+    desc: '교류(AC)나 극성 구분 없는 입력을 일정한 직류(+/-)로 바꿔 주는 4핀 정류 다이오드 패키지입니다.',
+    pinHelp: 'AC1, AC2(교류 입력), +(직류 출력 +), -(직류 출력 -)',
+    footprint: {
+      name: 'Bridge_WOB',
+      pads: [
+        { num: 1, pin: '+', x: -2.54, y: -2.54, w: 2.0, h: 2.0, shape: 'rect', drill: 1.0 },
+        { num: 2, pin: 'AC1', x: 2.54, y: -2.54, w: 2.0, h: 2.0, shape: 'circle', drill: 1.0 },
+        { num: 3, pin: '-', x: 2.54, y: 2.54, w: 2.0, h: 2.0, shape: 'circle', drill: 1.0 },
+        { num: 4, pin: 'AC2', x: -2.54, y: 2.54, w: 2.0, h: 2.0, shape: 'circle', drill: 1.0 },
+      ],
+      silk: [{ kind: 'circle', x: 0, y: 0, r: 4.3 }],
+      w: 9.6,
+      h: 9.6,
+      pinLabels: true,
+    },
+  },
+  {
+    type: 'battery_cr2032', name: '코인 배터리 홀더 (CR2032)', category: '전원', prefix: 'BT', defaultValue: '3V CR2032',
+    desc: '3V CR2032 동전 전지를 꽂는 스루홀 홀더입니다. 저전력 센서·시계·소형 LED 보드에 적합해요.',
+    pinHelp: '+ = 배터리 양극(3V), - = 배터리 음극(GND)',
+    footprint: {
+      name: 'BatteryHolder_CR2032',
+      pads: [
+        { num: 1, pin: '+', x: -10.0, y: 0, w: 2.8, h: 2.8, shape: 'rect', drill: 1.4 },
+        { num: 2, pin: '-', x: 10.0, y: 0, w: 2.8, h: 2.8, shape: 'circle', drill: 1.4 },
+      ],
+      silk: [{ kind: 'circle', x: 0, y: 0, r: 10.5 }, line(-11.4, -3.5, -10.2, -3.5), line(-10.8, -4.1, -10.8, -2.9)],
+      w: 24.4,
+      h: 22.0,
+      pinLabels: true,
+    },
+  },
+  {
+    type: 'tp4056_mod', name: '리튬 충전 모듈 (TP4056)', category: '전원', prefix: 'U', defaultValue: 'TP4056 1A',
+    desc: 'USB-C로 3.7V 리튬이온(18650/Li-Po) 배터리를 안전하게 충전하고 보호 출력까지 제공하는 모듈입니다.',
+    pinHelp: 'IN+/IN-(5V 입력), B+/B-(배터리), OUT+/OUT-(보호된 부하 출력)',
+    footprint: {
+      name: 'TP4056_Module_6pin',
+      pads: [
+        { num: 1, pin: 'IN+', x: -11.43, y: -5.08, w: 2.0, h: 2.0, shape: 'rect', drill: 1.1 },
+        { num: 2, pin: 'IN-', x: -11.43, y: 5.08, w: 2.0, h: 2.0, shape: 'circle', drill: 1.1 },
+        { num: 3, pin: 'OUT+', x: 11.43, y: -6.35, w: 2.0, h: 2.0, shape: 'circle', drill: 1.1 },
+        { num: 4, pin: 'B+', x: 11.43, y: -2.54, w: 2.0, h: 2.0, shape: 'circle', drill: 1.1 },
+        { num: 5, pin: 'B-', x: 11.43, y: 2.54, w: 2.0, h: 2.0, shape: 'circle', drill: 1.1 },
+        { num: 6, pin: 'OUT-', x: 11.43, y: 6.35, w: 2.0, h: 2.0, shape: 'circle', drill: 1.1 },
+      ],
+      silk: [...rect(0, 0, 26.0, 17.0), ...rect(-10.0, 0, 6.0, 8.8)],
+      w: 27.0,
+      h: 18.0,
+      pinLabels: true,
+    },
+  },
+  {
+    type: 'boost_mod', name: 'DC-DC 부스트 모듈 (승압)', category: '전원', prefix: 'U', defaultValue: 'MT3608',
+    desc: '3.7V 배터리나 5V 전원을 5V·9V·12V 등 더 높은 전압으로 올려 주는 승압 컨버터 모듈 소켓입니다.',
+    pinHelp: 'IN+, IN-(입력), OUT+, OUT-(승압 출력)',
+    footprint: {
+      name: 'BoostModule_MT3608',
+      pads: [
+        { num: 1, pin: 'IN+', x: -13.5, y: -5.5, w: 2.4, h: 2.4, shape: 'rect', drill: 1.2 },
+        { num: 2, pin: 'IN-', x: -13.5, y: 5.5, w: 2.4, h: 2.4, shape: 'circle', drill: 1.2 },
+        { num: 3, pin: 'OUT+', x: 13.5, y: -5.5, w: 2.4, h: 2.4, shape: 'circle', drill: 1.2 },
+        { num: 4, pin: 'OUT-', x: 13.5, y: 5.5, w: 2.4, h: 2.4, shape: 'circle', drill: 1.2 },
+      ],
+      silk: rect(0, 0, 31.0, 16.0),
+      w: 32.0,
+      h: 17.0,
+      pinLabels: true,
+    },
+  },
+  {
+    type: 'attiny85', name: 'ATtiny85 마이크로컨트롤러', category: 'IC', prefix: 'U', defaultValue: 'ATtiny85',
+    desc: '8핀짜리 초소형 아두이노 호환 MCU입니다. 간단한 LED 제어·타이머·센서 보드를 아주 작게 만들 수 있어요.',
+    pinHelp: '1 PB5(RST), 2 PB3, 3 PB4, 4 GND, 5 PB0(SDA), 6 PB1, 7 PB2(SCL), 8 VCC',
+    footprint: dip(['PB5', 'PB3', 'PB4', 'GND', 'PB0', 'PB1', 'PB2', 'VCC']),
+  },
+  {
+    type: 'atmega328p', name: 'ATmega328P (DIP-28)', category: 'IC', prefix: 'U', defaultValue: 'ATmega328P',
+    desc: '아두이노 우노·나노의 핵심 칩을 보드에 직접 올리는 28핀 DIP MCU입니다. 16MHz 크리스털과 100nF 커패시터를 함께 달아 주세요.',
+    pinHelp: 'PC6(RST), PD0~PD7, PB0~PB7(PB6/7=크리스털), PC0~PC5(A0~A5), VCC, AVCC, AREF, GND',
+    footprint: dip([
+      'PC6', 'PD0', 'PD1', 'PD2', 'PD3', 'PD4', 'VCC', 'GND', 'PB6', 'PB7', 'PD5', 'PD6', 'PD7', 'PB0',
+      'PB1', 'PB2', 'PB3', 'PB4', 'PB5', 'AVCC', 'AREF', 'GND', 'PC0', 'PC1', 'PC2', 'PC3', 'PC4', 'PC5',
+    ]),
+  },
+  {
+    type: 'lm386', name: '오디오 앰프 IC', category: 'IC', prefix: 'U', defaultValue: 'LM386',
+    desc: '작은 소리 신호를 키워 8Ω 스피커를 바로 울려 주는 저전압 오디오 증폭기입니다.',
+    pinHelp: '1 GAIN1, 2 IN-, 3 IN+, 4 GND, 5 OUT(출력 커패시터 경유), 6 VCC, 7 BYP, 8 GAIN8',
+    footprint: dip(['GAIN1', 'IN-', 'IN+', 'GND', 'OUT', 'VCC', 'BYP', 'GAIN8']),
+  },
+  {
+    type: 'pcf8574', name: 'I2C GPIO 확장 IC', category: 'IC', prefix: 'U', defaultValue: 'PCF8574',
+    desc: 'I2C 두 선(SDA/SCL)만으로 입출력 핀 8개(P0~P7)를 늘려 주는 확장 칩입니다. A0~A2로 주소를 정해요.',
+    pinHelp: 'A0~A2(주소), P0~P7(8비트 I/O), INT(인터럽트), SCL, SDA, VCC, GND',
+    footprint: dip(['A0', 'A1', 'A2', 'P0', 'P1', 'P2', 'P3', 'GND', 'P4', 'P5', 'P6', 'P7', 'INT', 'SCL', 'SDA', 'VCC']),
+  },
+  {
+    type: 'd1_mini', name: 'Wemos D1 Mini (ESP8266)', category: '모듈', prefix: 'A', defaultValue: 'D1 Mini',
+    desc: '작고 저렴한 Wi-Fi 개발 보드입니다. GPIO는 3.3V 전용이며, 5V 핀이나 USB로 전원을 공급해요.',
+    pinHelp: 'D0~D8(3.3V GPIO, D1=SCL, D2=SDA), A0(아날로그), TX/RX, RST, 3V3, 5V, GND',
+    footprint: (() => {
+      const fp = module2('Wemos_D1_Mini',
+        ['RST', 'A0', 'D0', 'D5', 'D6', 'D7', 'D8', '3V3'],
+        ['TX', 'RX', 'D1', 'D2', 'D3', 'D4', 'GND', '5V'],
+        22.86, 25.6, 34.2, 4.5);
+      fp.silk.push(line(-12.8, -9.5, 12.8, -9.5));
+      fp.keepout = [{ x1: -12.8, y1: -17.1, x2: 12.8, y2: -9.5, reason: 'antenna' }];
+      return fp;
+    })(),
+  },
+  {
+    type: 'xiao_esp32c3', name: 'Seeed XIAO ESP32-C3', category: '모듈', prefix: 'A', defaultValue: 'XIAO ESP32C3',
+    desc: '엄지손톱 크기의 초소형 USB-C Wi-Fi/BLE 개발 보드입니다. 3.3V 로직으로 동작하고 14핀 소켓에 꽂아 써요.',
+    pinHelp: 'D0~D10(D4=SDA, D5=SCL, D6=TX, D7=RX), 3V3, GND, 5V',
+    footprint: module2('Seeed_XIAO',
+      ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6'],
+      ['5V', 'GND', '3V3', 'D10', 'D9', 'D8', 'D7'],
+      15.24, 18.0, 21.0),
+  },
+  {
+    type: 'rotary_enc', name: '로터리 엔코더 (EC11)', category: '입력', prefix: 'SW', defaultValue: 'EC11',
+    desc: '무한 회전 노브와 누름 버튼이 합쳐진 입력 부품입니다. 볼륨 조절, 메뉴 탐색, 값 설정에 많이 써요.',
+    pinHelp: 'CLK/DT(회전 신호), GND(가운데 공통), SW1/SW2(누름 스위치)',
+    footprint: {
+      name: 'RotaryEncoder_EC11',
+      pads: [
+        { num: 1, pin: 'CLK', x: -2.5, y: 6.2, w: 1.8, h: 1.8, shape: 'rect', drill: 1.0 },
+        { num: 2, pin: 'GND', x: 0, y: 6.2, w: 1.8, h: 1.8, shape: 'circle', drill: 1.0 },
+        { num: 3, pin: 'DT', x: 2.5, y: 6.2, w: 1.8, h: 1.8, shape: 'circle', drill: 1.0 },
+        { num: 4, pin: 'SW1', x: -2.5, y: -6.2, w: 1.8, h: 1.8, shape: 'circle', drill: 1.0 },
+        { num: 5, pin: 'SW2', x: 2.5, y: -6.2, w: 1.8, h: 1.8, shape: 'circle', drill: 1.0 },
+      ],
+      silk: [...rect(0, 0, 12.0, 12.0), { kind: 'circle', x: 0, y: 0, r: 3.2 }],
+      w: 13.4,
+      h: 15.4,
+      pinLabels: true,
+    },
+  },
+  {
+    type: 'dip_sw4', name: '4핀 DIP 스위치', category: '입력', prefix: 'SW', defaultValue: '4P DIP',
+    desc: '보드 위에서 모드나 I2C 주소를 손으로 ON/OFF 설정하는 4채널 초소형 스위치 묶음입니다.',
+    pinHelp: '1A-1B, 2A-2B, 3A-3B, 4A-4B (각 스위치 양단)',
+    footprint: { ...dip(['1A', '2A', '3A', '4A', '4B', '3B', '2B', '1B']), name: 'SW_DIP_x4' },
+  },
+  {
+    type: 'bme280', name: '온습도·기압 센서 (BME280)', category: '입력', prefix: 'U', defaultValue: 'BME280 I2C',
+    desc: '온도·습도·기압을 정밀하게 측정하는 3.3V I2C 센서 모듈 소켓입니다. I2C 풀업 저항을 함께 확인하세요.',
+    pinHelp: 'VCC(3.3V), GND, SCL(클럭), SDA(데이터)',
+    footprint: namedHeader(['VCC', 'GND', 'SCL', 'SDA'], 'BME280_I2C_1x4'),
+  },
+  {
+    type: 'mpu6050', name: '자이로·가속도 센서 (MPU6050)', category: '입력', prefix: 'U', defaultValue: 'MPU6050',
+    desc: '기울기·움직임·진동을 감지하는 6축 IMU 모듈(GY-521) 소켓입니다. I2C로 연결해 드론·로봇·제스처에 써요.',
+    pinHelp: 'VCC, GND, SCL, SDA, XDA, XCL, AD0(주소 선택), INT',
+    footprint: namedHeader(['VCC', 'GND', 'SCL', 'SDA', 'XDA', 'XCL', 'AD0', 'INT'], 'MPU6050_1x8'),
+  },
+  {
+    type: 'seg7', name: '7세그먼트 LED (1자리)', category: '출력', prefix: 'DSP', defaultValue: '0.56" CC',
+    desc: '숫자 0~9를 표시하는 1자리 7세그먼트 LED입니다(표준 5161AS 공통 캐소드). 각 세그먼트(A~G, DP)에 저항을 달아 주세요.',
+    pinHelp: 'A~G(각 획), DP(소수점), COM(공통 캐소드 GND, 3번·8번 내부 연결)',
+    footprint: { ...dip(['E', 'D', 'COM', 'C', 'DP', 'B', 'A', 'COM', 'F', 'G'], 15.24), name: 'Display_7Seg_1Digit', pinLabels: true },
+  },
+  {
+    type: 'ws2812_hdr', name: '네오픽셀 LED 연결 (WS2812B)', category: '출력', prefix: 'J', defaultValue: 'WS2812B 3P',
+    desc: '주소 지정 풀컬러 LED 스트립(WS2812B / NeoPixel)을 연결하는 3핀 헤더입니다. DIN에 330Ω 저항, 5V에 대용량 커패시터를 권장해요.',
+    pinHelp: '5V(전원 +), DIN(데이터 신호), GND',
+    footprint: namedHeader(['5V', 'DIN', 'GND'], 'WS2812B_1x3'),
+  },
+  {
+    type: 'audio_jack', name: '3.5mm 오디오 잭 (TRS)', category: '연결', prefix: 'J', defaultValue: 'PJ-320A',
+    desc: '이어폰·스피커·오디오 입력 케이블을 꽂는 3.5mm 스테레오 잭입니다.',
+    pinHelp: 'SLEEVE(접지 GND), RING(오른쪽 R), TIP(왼쪽 L / 모노)',
+    footprint: {
+      name: 'AudioJack_3.5mm_TRS',
+      pads: [
+        { num: 1, pin: 'SLEEVE', x: 0, y: -4.5, w: 2.0, h: 2.0, shape: 'rect', drill: 1.2 },
+        { num: 2, pin: 'RING', x: -3.5, y: 2.5, w: 2.0, h: 2.0, shape: 'circle', drill: 1.2 },
+        { num: 3, pin: 'TIP', x: 3.5, y: 2.5, w: 2.0, h: 2.0, shape: 'circle', drill: 1.2 },
+      ],
+      silk: [...rect(0, 0, 10.0, 12.0), line(-3.2, -6.0, 3.2, -6.0)],
+      w: 11.4,
+      h: 13.4,
+      pinLabels: true,
+    },
+  },
+  ...EXTRA_PARTS,
 ];
 
 export const LIBRARY: Record<string, PartDef> = Object.fromEntries(defs.map((d) => [d.type, d]));

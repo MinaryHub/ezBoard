@@ -125,11 +125,16 @@ export function netlistIssues(project: Project): DrcIssue[] {
       pinOwner.set(key, net.name);
     }
 
-  // LED / RGB LED 직렬 저항 확인 (공통 전원·GND 레일의 무관한 저항으로 오판하지 않도록 신호 넷 우선 검사)
+  // LED / RGB LED / IR LED / 2색 LED 직렬 저항 확인
   const partByRef = new Map(parts.map((q) => [q.ref.toLowerCase(), q]));
-  const isLimiter = (type?: string) =>
-    type === 'resistor' || type === 'potentiometer' || type === 'npn' || type === 'nmos' || type === 'nmos_power' || type === 'pnp';
-  for (const p of parts.filter((x) => x.type === 'led' || x.type === 'rgb_led')) {
+  const LIMITERS = new Set([
+    'resistor', 'resistor_power', 'potentiometer', 'trimmer_pot',
+    'npn', 'pnp', 'nmos', 'pmos', 'jfet', 'nmos_power', 'pmos_power',
+    'darlington_npn', 'bjt_power_npn', 'bjt_power_pnp', 'igbt', 'uln2003', 'uln2803',
+  ]);
+  const isLimiter = (type?: string) => !!type && LIMITERS.has(type);
+  const LED_TYPES = new Set(['led', 'led_3mm', 'rgb_led', 'ir_led', 'led_bicolor']);
+  for (const p of parts.filter((x) => LED_TYPES.has(x.type))) {
     const prefix = p.ref.toLowerCase() + '.';
     const attached = nets.filter((n) => n.pins.some((x) => x.trim().toLowerCase().startsWith(prefix)));
     if (!attached.length) continue;
@@ -141,17 +146,18 @@ export function netlistIssues(project: Project): DrcIssue[] {
     if (!hasResistor) issues.push({ level: 'warning', ...m('ledNoR', { ref: p.ref }), refs: [p.ref] });
   }
 
-  // 전해 커패시터 극성 (핀 이름 '-' 또는 번호 '2' 모두 인식)
-  for (const p of parts.filter((x) => x.type === 'capacitor_pol')) {
+  // 전해 / 슈퍼 커패시터 극성 (핀 이름 '-' 또는 번호 '2' 모두 인식)
+  for (const p of parts.filter((x) => x.type === 'capacitor_pol' || x.type === 'supercap')) {
     const minus = nets.find((n) => n.pins.some((x) => resolvePin([p], x).some((pad) => pad.pin === '-')));
     if (minus && !/gnd|0v|vss|-/i.test(minus.name))
       issues.push({ level: 'info', ...m('capPolarity', { ref: p.ref, net: minus.name }), refs: [p.ref] });
   }
 
-  // 3.3V 전용 MCU(ESP32, 피코) GPIO 핀에 5V 이상 전원 레일 직결 경고
+  // 3.3V 전용 MCU(ESP32, 피코, D1 Mini, XIAO, ESP32-S3, STM32, Teensy 4.0) GPIO 핀에 5V 이상 전원 레일 직결 경고
   const HIGH_V_NET = /^(?:5v0?|vbus|vin|9v|12v|24v|vm)\d*$/i;
-  const SAFE_3V3_MCU_PINS = new Set(['VIN', 'VBUS', 'VSYS', 'GND', 'AGND', '3V3']);
-  for (const p of parts.filter((x) => x.type === 'esp32_devkit' || x.type === 'pico')) {
+  const SAFE_3V3_MCU_PINS = new Set(['VIN', 'VBUS', 'VSYS', '5V', 'GND', 'AGND', '3V3', 'VBAT']);
+  const MCU_3V3 = new Set(['esp32_devkit', 'pico', 'd1_mini', 'xiao_esp32c3', 'esp32_s3_mini', 'stm32_bluepill', 'teensy40']);
+  for (const p of parts.filter((x) => MCU_3V3.has(x.type))) {
     for (const net of nets) {
       if (!HIGH_V_NET.test(net.name.trim())) continue;
       for (const pin of net.pins) {
@@ -176,8 +182,10 @@ export function netlistIssues(project: Project): DrcIssue[] {
   }
 
   // 능동 IC 디커플링 세라믹 커패시터 권장 안내
-  const hasActiveIc = parts.some((p) => /^(?:ne555|lm358|hc595|uln2003|l293d|ic_dip\d+)$/.test(p.type));
-  if (hasActiveIc && !parts.some((p) => p.type === 'capacitor')) {
+  const hasActiveIc = parts.some((p) =>
+    /^(?:ne555|lm358|lm324|lm393|tl072|ne5532|hc\d+|cd4\d+|uln2\d+|l293d|attiny85|atmega328p|lm386|tda2030|pt2399|pcf8574|mcp\d+|ds1307|eeprom_24c|max\d+|ic_dip\d+)$/.test(p.type),
+  );
+  if (hasActiveIc && !parts.some((p) => p.type === 'capacitor' || p.type === 'capacitor_film')) {
     issues.push({ level: 'info', ...m('decoupling') });
   }
 

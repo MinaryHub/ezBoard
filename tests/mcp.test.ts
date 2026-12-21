@@ -125,8 +125,8 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
       'ezboard_list_parts',
       { query: 'jst' },
     );
-    assert.ok(partsRes.data.totalLibrarySize >= 52);
-    assert.equal(partsRes.data.count, 3);
+    assert.ok(partsRes.data.totalLibrarySize >= 190);
+    assert.ok(partsRes.data.count >= 3 && partsRes.data.parts.some((p) => p.type === 'jst_xh2'));
 
     // 5. ezboard_build_circuit (with MCU + custom net width + file output)
     const projPath = join(dir, 'nano.ezboard.json');

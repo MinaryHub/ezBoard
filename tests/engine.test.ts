@@ -813,4 +813,305 @@ test('v1.10: multi-select, batch move/nudge/align/distribute/delete, ruler toggl
   assert.equal(useStore.getState().project.parts.length, 4);
 });
 
+// ── v1.11 부품 라이브러리 확충 테스트 (52종 → 74종) ──
+import { useLang, getLang } from '../src/i18n';
+import { partDesc, partName, partPinHelp } from '../src/lib/library.i18n';
+
+const V111_NEW_TYPES = [
+  'inductor', 'schottky', 'led_3mm',
+  'pmos_power', 'optocoupler', 'bridge_rect',
+  'battery_cr2032', 'tp4056_mod', 'boost_mod',
+  'attiny85', 'atmega328p', 'lm386', 'pcf8574',
+  'd1_mini', 'xiao_esp32c3',
+  'rotary_enc', 'dip_sw4', 'bme280', 'mpu6050',
+  'seg7', 'ws2812_hdr', 'audio_jack',
+] as const;
+
+test('v1.11 library expansion: all 22 new parts exist with ko/en i18n, symbols, and valid footprints', () => {
+  assert.ok(LIBRARY_LIST.length >= 74, `expected >= 74 parts, got ${LIBRARY_LIST.length}`);
+  const prevLang = getLang();
+  try {
+    for (const t of V111_NEW_TYPES) {
+      const def = LIBRARY[t];
+      assert.ok(def, `missing part type ${t}`);
+      useLang.getState().setLang('ko');
+      assert.ok(partName(def).length > 0, `missing ko name for ${t}`);
+      assert.ok(partDesc(def).length > 0, `missing ko desc for ${t}`);
+      useLang.getState().setLang('en');
+      assert.ok(partName(def).length > 0 && !/[가-힣]/.test(partName(def)), `untranslated en name for ${t}: ${partName(def)}`);
+      assert.ok(partDesc(def).length > 0 && !/[가-힣]/.test(partDesc(def)), `untranslated en desc for ${t}`);
+      assert.ok(partPinHelp(def).length > 0 && !/[가-힣]/.test(partPinHelp(def)), `untranslated en pinHelp for ${t}`);
+      const sym = symbolFor(t);
+      assert.ok(sym.pins.length > 0, `missing schematic symbol pins for ${t}`);
+    }
+  } finally {
+    useLang.getState().setLang(prevLang);
+  }
+});
+
+test('v1.11 IoT circuit: D1 Mini + BME280 + WS2812B + 3mm LED + EC11 routes cleanly with antenna keepout, ERC, and firmware', () => {
+  const circuit: AiCircuit = {
+    name: 'D1 Mini Weather Lamp',
+    parts: [
+      { ref: 'A1', type: 'd1_mini' },
+      { ref: 'U1', type: 'bme280' },
+      { ref: 'J1', type: 'ws2812_hdr' },
+      { ref: 'SW1', type: 'rotary_enc' },
+      { ref: 'LED1', type: 'led_3mm', value: '초록' },
+      { ref: 'R1', type: 'resistor', value: '330Ω' },
+      { ref: 'R2', type: 'resistor', value: '330Ω' },
+      { ref: 'R3', type: 'resistor', value: '4.7kΩ' },
+      { ref: 'R4', type: 'resistor', value: '4.7kΩ' },
+    ],
+    nets: [
+      { name: '5V', pins: ['A1.5V', 'J1.5V'] },
+      { name: '3V3', pins: ['A1.3V3', 'U1.VCC', 'R3.1', 'R4.1'] },
+      { name: 'GND', pins: ['A1.GND', 'U1.GND', 'J1.GND', 'SW1.GND', 'SW1.SW2', 'LED1.K'] },
+      { name: 'SDA', pins: ['A1.D2', 'U1.SDA', 'R3.2'] },
+      { name: 'SCL', pins: ['A1.D1', 'U1.SCL', 'R4.2'] },
+      { name: 'PIX_DRV', pins: ['A1.D6', 'R1.1'] },
+      { name: 'PIX_DIN', pins: ['R1.2', 'J1.DIN'] },
+      { name: 'LED_DRV', pins: ['A1.D5', 'R2.1'] },
+      { name: 'LED_A', pins: ['R2.2', 'LED1.A'] },
+      { name: 'ENC_SW', pins: ['A1.D7', 'SW1.SW1'] },
+    ],
+  };
+
+  const { project, route } = buildFromCircuit(blank({ pour: true }), circuit);
+  assert.equal(route.failed.length, 0, `failed: ${JSON.stringify(route.failed)}`);
+  assert.equal(unroutedCount(project), 0);
+  assert.deepEqual(clearanceViolations(project), []);
+  assert.deepEqual(errors(project).map((e) => e.message), []);
+
+  // D1 Mini 상단 안테나 킵아웃 확인
+  const kos = keepoutRects(project);
+  assert.equal(kos.length, 1);
+  assert.equal(kos[0].reason, 'antenna');
+  assert.equal(runDrc(project).some((i) => i.code === 'antennaKeepout'), false);
+
+  // 3.3V D1 Mini GPIO에 5V 직결 시 voltMix ERC 경고 확인
+  const bad5v: Project = {
+    ...project,
+    nets: project.nets.map((n) => (n.name === '5V' ? { ...n, pins: [...n.pins, 'A1.D0'] } : n)),
+  };
+  assert.ok(runDrc(bad5v).some((i) => i.code === 'voltMix'), 'expected voltMix warning on 5V -> D1 Mini D0');
+
+  // 3mm LED 직렬 저항 누락 시 ledNoR 경고 확인
+  const badLed = buildFromCircuit(blank(), {
+    parts: [{ ref: 'BT1', type: 'battery_cr2032' }, { ref: 'LED1', type: 'led_3mm' }],
+    nets: [
+      { name: '3V3', pins: ['BT1.+', 'LED1.A'] },
+      { name: 'GND', pins: ['BT1.-', 'LED1.K'] },
+    ],
+  }).project;
+  assert.ok(runDrc(badLed).some((i) => i.code === 'ledNoR'), 'expected ledNoR warning on unprotected led_3mm');
+
+  // D1 Mini 자동 펌웨어 생성 (커스텀 I2C 핀 포함)
+  assert.equal(detectMcu(project)?.ref, 'A1');
+  const fw = generateStarterFirmware(project, 'ko');
+  assert.ok(fw && fw.includes('Wire.begin(PIN_SDA, PIN_SCL)'), 'expected custom Wire.begin for D1 Mini');
+  assert.ok(fw && fw.includes('PIN_LED_DRV'));
+
+  // KiCad & SVG 출력 정상 생성
+  assert.ok(exportKicadPcb(project).includes('Wemos_D1_Mini'));
+  assert.ok(renderSchematicSvg(project).includes('<svg'));
+});
+
+test('v1.11 power, audio, and XIAO circuits: TP4056 + Boost + LM386 + Audio Jack + XIAO + MPU6050 + PCF8574 route cleanly', () => {
+  const powerAudio: AiCircuit = {
+    name: 'Portable LM386 Amp',
+    parts: [
+      { ref: 'U1', type: 'tp4056_mod' },
+      { ref: 'U2', type: 'boost_mod' },
+      { ref: 'D1', type: 'schottky' },
+      { ref: 'L1', type: 'inductor' },
+      { ref: 'U3', type: 'lm386' },
+      { ref: 'J1', type: 'audio_jack' },
+      { ref: 'C1', type: 'capacitor', value: '100nF' },
+      { ref: 'C2', type: 'capacitor_pol', value: '220uF' },
+      { ref: 'R1', type: 'resistor', value: '10kΩ' },
+    ],
+    nets: [
+      { name: 'VBAT', pins: ['U1.OUT+', 'U2.IN+'] },
+      { name: 'V5_RAW', pins: ['U2.OUT+', 'D1.A'] },
+      { name: 'V5_FILT', pins: ['D1.K', 'L1.1'] },
+      { name: '5V', pins: ['L1.2', 'U3.VCC', 'C1.1'] },
+      { name: 'GND', pins: ['U1.OUT-', 'U2.IN-', 'U2.OUT-', 'U3.GND', 'U3.IN-', 'C1.2', 'J1.SLEEVE', 'R1.2'] },
+      { name: 'AUD_IN', pins: ['J1.TIP', 'R1.1', 'U3.IN+'] },
+      { name: 'AUD_OUT', pins: ['U3.OUT', 'C2.+'] },
+      { name: 'SPK_R', pins: ['C2.-', 'J1.RING'] },
+    ],
+  };
+  const r1 = buildFromCircuit(blank({ pour: true }), powerAudio);
+  assert.equal(r1.route.failed.length, 0, `powerAudio failed: ${JSON.stringify(r1.route.failed)}`);
+  assert.equal(unroutedCount(r1.project), 0);
+  assert.deepEqual(clearanceViolations(r1.project), []);
+  assert.deepEqual(errors(r1.project).map((e) => e.message), []);
+
+  const xiaoCtrl: AiCircuit = {
+    name: 'XIAO IMU + Isolated Output',
+    parts: [
+      { ref: 'A1', type: 'xiao_esp32c3' },
+      { ref: 'U1', type: 'mpu6050' },
+      { ref: 'U2', type: 'pcf8574' },
+      { ref: 'U3', type: 'optocoupler' },
+      { ref: 'Q1', type: 'pmos_power' },
+      { ref: 'SW1', type: 'dip_sw4' },
+      { ref: 'R1', type: 'resistor', value: '330Ω' },
+      { ref: 'R2', type: 'resistor', value: '4.7kΩ' },
+      { ref: 'R3', type: 'resistor', value: '4.7kΩ' },
+      { ref: 'C1', type: 'capacitor', value: '100nF' },
+    ],
+    nets: [
+      { name: '3V3', pins: ['A1.3V3', 'U1.VCC', 'U2.VCC', 'C1.1', 'R2.1', 'R3.1', 'Q1.S'] },
+      { name: 'GND', pins: ['A1.GND', 'U1.GND', 'U2.GND', 'U2.A0', 'U2.A1', 'U2.A2', 'C1.2', 'U3.K', 'SW1.1B'] },
+      { name: 'SDA', pins: ['A1.D4', 'U1.SDA', 'U2.SDA', 'R2.2'] },
+      { name: 'SCL', pins: ['A1.D5', 'U1.SCL', 'U2.SCL', 'R3.2'] },
+      { name: 'OPTO_DRV', pins: ['A1.D0', 'R1.1'] },
+      { name: 'OPTO_A', pins: ['R1.2', 'U3.A'] },
+      { name: 'MODE_SW', pins: ['A1.D1', 'SW1.1A'] },
+      { name: 'GATE', pins: ['U3.C', 'Q1.G'] },
+    ],
+  };
+  const r2 = buildFromCircuit(blank({ pour: true }), xiaoCtrl);
+  assert.equal(r2.route.failed.length, 0, `xiaoCtrl failed: ${JSON.stringify(r2.route.failed)}`);
+  assert.equal(unroutedCount(r2.project), 0);
+  assert.deepEqual(clearanceViolations(r2.project), []);
+  assert.deepEqual(errors(r2.project).map((e) => e.message), []);
+  const xiaoFw = generateStarterFirmware(r2.project, 'en');
+  assert.ok(xiaoFw && xiaoFw.includes('Wire.begin(PIN_SDA, PIN_SCL)'), 'expected custom Wire.begin for XIAO ESP32-C3');
+
+  // ATtiny85 + 7세그먼트 + 브리지 정류기 + ATmega328P 배치·심볼·회로도 검증
+  const misc: AiCircuit = {
+    name: 'ATtiny85 + 7Seg + Bridge',
+    parts: [
+      { ref: 'D1', type: 'bridge_rect' },
+      { ref: 'U1', type: 'attiny85' },
+      { ref: 'DSP1', type: 'seg7' },
+      { ref: 'R1', type: 'resistor', value: '330Ω' },
+      { ref: 'R2', type: 'resistor', value: '330Ω' },
+      { ref: 'C1', type: 'capacitor', value: '100nF' },
+    ],
+    nets: [
+      { name: '5V', pins: ['D1.+', 'U1.VCC', 'C1.1'] },
+      { name: 'GND', pins: ['D1.-', 'U1.GND', 'C1.2', 'DSP1.COM'] },
+      { name: 'SEG_A_DRV', pins: ['U1.PB0', 'R1.1'] },
+      { name: 'SEG_A', pins: ['R1.2', 'DSP1.A'] },
+      { name: 'SEG_B_DRV', pins: ['U1.PB1', 'R2.1'] },
+      { name: 'SEG_B', pins: ['R2.2', 'DSP1.B'] },
+    ],
+  };
+  const r3 = buildFromCircuit(blank({ pour: true }), misc);
+  assert.equal(r3.route.failed.length, 0, `misc failed: ${JSON.stringify(r3.route.failed)}`);
+  assert.equal(unroutedCount(r3.project), 0);
+  assert.deepEqual(clearanceViolations(r3.project), []);
+  assert.deepEqual(errors(r3.project).map((e) => e.message), []);
+
+  const standalone: AiCircuit = {
+    name: 'Standalone ATmega328P',
+    parts: [
+      { ref: 'BT1', type: 'battery_cr2032' },
+      { ref: 'U1', type: 'atmega328p' },
+      { ref: 'Y1', type: 'crystal' },
+      { ref: 'C1', type: 'capacitor', value: '100nF' },
+      { ref: 'R1', type: 'resistor', value: '10kΩ' },
+    ],
+    nets: [
+      { name: '3V3', pins: ['BT1.+', 'U1.VCC', 'U1.AVCC', 'C1.1', 'R1.1'] },
+      { name: 'GND', pins: ['BT1.-', 'U1.GND', 'C1.2'] },
+      { name: 'RST', pins: ['R1.2', 'U1.PC6'] },
+      { name: 'XTAL1', pins: ['U1.PB6', 'Y1.1'] },
+      { name: 'XTAL2', pins: ['U1.PB7', 'Y1.2'] },
+    ],
+  };
+  const r4 = buildFromCircuit(blank({ pour: true }), standalone);
+  assert.equal(r4.route.failed.length, 0, `standalone failed: ${JSON.stringify(r4.route.failed)}`);
+  assert.equal(unroutedCount(r4.project), 0);
+  assert.deepEqual(clearanceViolations(r4.project), []);
+  assert.deepEqual(errors(r4.project).map((e) => e.message), []);
+});
+
+test('full catalog (190 parts): unique types, complete ko/en i18n, valid symbols, and real-world analog/digital/MCU routing', () => {
+  assert.ok(LIBRARY_LIST.length >= 190, `expected >= 190 parts, got ${LIBRARY_LIST.length}`);
+  const seenTypes = new Set<string>();
+  const prevLang = getLang();
+  try {
+    for (const def of LIBRARY_LIST) {
+      assert.ok(!seenTypes.has(def.type), `duplicate part type: ${def.type}`);
+      seenTypes.add(def.type);
+      useLang.getState().setLang('ko');
+      assert.ok(partName(def).length > 0, `missing ko name for ${def.type}`);
+      assert.ok(partDesc(def).length > 0, `missing ko desc for ${def.type}`);
+      useLang.getState().setLang('en');
+      assert.ok(partName(def).length > 0 && !/[가-힣]/.test(partName(def)), `untranslated en name for ${def.type}: ${partName(def)}`);
+      assert.ok(partDesc(def).length > 0 && !/[가-힣]/.test(partDesc(def)), `untranslated en desc for ${def.type}`);
+      assert.ok(partPinHelp(def).length > 0 && !/[가-힣]/.test(partPinHelp(def)), `untranslated en pinHelp for ${def.type}`);
+      const sym = symbolFor(def.type);
+      assert.ok(sym.pins.length > 0, `missing schematic symbol pins for ${def.type}`);
+    }
+  } finally {
+    useLang.getState().setLang(prevLang);
+  }
+
+  // ESP32-S3 SuperMini + DS3231 RTC + VL53L0X + SSR + Test Point (안테나 킵아웃 & 커스텀 I2C 펌웨어 검증)
+  const s3Circuit: AiCircuit = {
+    name: 'ESP32-S3 Smart Switch',
+    parts: [
+      { ref: 'A1', type: 'esp32_s3_mini' },
+      { ref: 'U1', type: 'rtc_ds3231_mod' },
+      { ref: 'U2', type: 'vl53l0x' },
+      { ref: 'K1', type: 'ssr_mod' },
+      { ref: 'TP1', type: 'test_point' },
+      { ref: 'R1', type: 'resistor', value: '4.7kΩ' },
+      { ref: 'R2', type: 'resistor', value: '4.7kΩ' },
+    ],
+    nets: [
+      { name: '3V3', pins: ['A1.3V3', 'U1.VCC', 'U2.VCC', 'R1.1', 'R2.1', 'TP1.TP'] },
+      { name: 'GND', pins: ['A1.GND', 'U1.GND', 'U2.GND', 'K1.IN-'] },
+      { name: 'SDA', pins: ['A1.GPIO8', 'U1.SDA', 'U2.SDA', 'R1.2'] },
+      { name: 'SCL', pins: ['A1.GPIO9', 'U1.SCL', 'U2.SCL', 'R2.2'] },
+      { name: 'RELAY_CTL', pins: ['A1.GPIO4', 'K1.IN+'] },
+    ],
+  };
+  const s3 = buildFromCircuit(blank({ pour: true }), s3Circuit);
+  assert.equal(s3.route.failed.length, 0, `s3 failed: ${JSON.stringify(s3.route.failed)}`);
+  assert.equal(unroutedCount(s3.project), 0);
+  assert.deepEqual(clearanceViolations(s3.project), []);
+  assert.deepEqual(errors(s3.project).map((e) => e.message), []);
+  assert.equal(keepoutRects(s3.project).length, 1);
+  const s3Fw = generateStarterFirmware(s3.project, 'en');
+  assert.ok(s3Fw && s3Fw.includes('Wire.begin(PIN_SDA, PIN_SCL)'), 'expected custom Wire.begin for ESP32-S3 SuperMini');
+
+  // 오디오 프리앰프 + 신디사이저 회로 (TL072 + 필름캡 + 트리머 + MIDI DIN5 + RCA + ±12V 레귤레이터)
+  const audioSynth: AiCircuit = {
+    name: 'TL072 Audio Synth Buffer',
+    parts: [
+      { ref: 'U1', type: 'regulator_12v' },
+      { ref: 'U2', type: 'regulator_neg12v' },
+      { ref: 'U3', type: 'tl072' },
+      { ref: 'C1', type: 'capacitor_film', value: '100nF' },
+      { ref: 'RV1', type: 'trimmer_pot', value: '10kΩ' },
+      { ref: 'J1', type: 'rca_jack' },
+      { ref: 'J2', type: 'midi_din5' },
+      { ref: 'F1', type: 'fuse_5x20' },
+    ],
+    nets: [
+      { name: 'VPOS', pins: ['U1.OUT', 'U3.V+'] },
+      { name: 'VNEG', pins: ['U2.OUT', 'U3.V-'] },
+      { name: 'GND', pins: ['U1.GND', 'U2.GND', 'J1.GND', 'J2.2', 'RV1.3'] },
+      { name: 'IN_RAW', pins: ['J1.SIG', 'C1.1'] },
+      { name: 'IN_BUF', pins: ['C1.2', 'RV1.1', 'U3.IN1+'] },
+      { name: 'FB', pins: ['U3.OUT1', 'U3.IN1-', 'RV1.W'] },
+    ],
+  };
+  const aud = buildFromCircuit(blank({ pour: true }), audioSynth);
+  assert.equal(aud.route.failed.length, 0, `audioSynth failed: ${JSON.stringify(aud.route.failed)}`);
+  assert.equal(unroutedCount(aud.project), 0);
+  assert.deepEqual(clearanceViolations(aud.project), []);
+  assert.deepEqual(errors(aud.project).map((e) => e.message), []);
+});
+
+
+
+
 

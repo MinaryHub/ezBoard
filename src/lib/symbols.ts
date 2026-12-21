@@ -247,6 +247,184 @@ const SYMBOLS: Record<string, () => SchSymbol> = {
       right: ['VIN', '5V', '3V3', 'AREF', 'RST', 'A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7'],
       bottom: ['GND'],
     }),
+  // ── v1.11 확장 부품 기호 ──
+  inductor: () => ({
+    pins: two('1', '2'),
+    shapes: [{ k: 'path', d: 'M-3 0H-1.8A0.6 0.6 0 0 1 -0.6 0A0.6 0.6 0 0 1 0.6 0A0.6 0.6 0 0 1 1.8 0H3' }],
+    body: BODY2,
+    rotatable: true,
+  }),
+  schottky: () => ({
+    pins: two('A', 'K'),
+    shapes: [
+      { k: 'path', d: 'M-3 0H-1M1 0H3M1 -1V1M1 -1H1.5V-0.5M1 1H0.5V0.5' },
+      { k: 'path', d: 'M-1 -1L1 0L-1 1Z', fill: true },
+    ],
+    body: BODY2,
+    rotatable: true,
+  }),
+  led_3mm: () => SYMBOLS.led(),
+  pmos_power: () => pmosfet(),
+  optocoupler: () => box({ left: ['A', 'K'], right: ['C', 'E'] }),
+  bridge_rect: () => box({ left: ['AC1', 'AC2'], right: ['+', '-'] }),
+  battery_cr2032: () => ({
+    pins: [{ name: '+', x: 0, y: -3, dir: 'u' }, { name: '-', x: 0, y: 3, dir: 'd' }],
+    shapes: [
+      { k: 'path', d: 'M0 -3V-0.7M0 0.7V3M-1.5 -0.7H1.5M-0.7 -0.1H0.7M-1.5 0.3H1.5M-0.7 0.7H0.7' },
+      { k: 'text', x: 1.2, y: -1.1, t: '+', size: 1, anchor: 'middle' },
+    ],
+    body: { x1: -1.8, y1: -1.2, x2: 1.8, y2: 1.2 },
+    rotatable: true,
+  }),
+  tp4056_mod: () => box({ left: ['IN+', 'IN-'], right: ['B+', 'B-', 'OUT+', 'OUT-'] }),
+  boost_mod: () => box({ left: ['IN+', 'IN-'], right: ['OUT+', 'OUT-'] }),
+  attiny85: () => box({ left: ['PB5', 'PB3', 'PB4'], right: ['PB0', 'PB1', 'PB2'], top: ['VCC'], bottom: ['GND'] }),
+  atmega328p: () => box({
+    left: ['PC6', 'PD0', 'PD1', 'PD2', 'PD3', 'PD4', 'PD5', 'PD6', 'PD7', 'PB6', 'PB7'],
+    right: ['PB0', 'PB1', 'PB2', 'PB3', 'PB4', 'PB5', 'PC0', 'PC1', 'PC2', 'PC3', 'PC4', 'PC5'],
+    top: ['VCC', 'AVCC', 'AREF'],
+    bottom: ['GND'],
+  }),
+  lm386: () => box({ left: ['IN+', 'IN-', 'GAIN1', 'GAIN8'], right: ['OUT', 'BYP'], top: ['VCC'], bottom: ['GND'] }),
+  pcf8574: () => box({
+    left: ['SDA', 'SCL', 'INT', 'A0', 'A1', 'A2'],
+    right: ['P0', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7'],
+    top: ['VCC'],
+    bottom: ['GND'],
+  }),
+  d1_mini: () => box({
+    left: ['RST', 'A0', 'D0', 'D5', 'D6', 'D7', 'D8'],
+    right: ['TX', 'RX', 'D1', 'D2', 'D3', 'D4'],
+    top: ['5V', '3V3'],
+    bottom: ['GND'],
+  }),
+  xiao_esp32c3: () => box({
+    left: ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6'],
+    right: ['D10', 'D9', 'D8', 'D7'],
+    top: ['5V', '3V3'],
+    bottom: ['GND'],
+  }),
+  rotary_enc: () => box({ left: ['CLK', 'DT'], right: ['SW1', 'SW2'], bottom: ['GND'] }),
+  dip_sw4: () => box({ left: ['1A', '2A', '3A', '4A'], right: ['1B', '2B', '3B', '4B'] }),
+  bme280: () => box({ right: ['VCC', 'GND', 'SCL', 'SDA'] }),
+  mpu6050: () => box({ left: ['VCC', 'GND', 'SCL', 'SDA'], right: ['AD0', 'INT', 'XDA', 'XCL'] }),
+  seg7: () => box({ left: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'DP'], bottom: ['COM'] }),
+  ws2812_hdr: () => box({ right: ['5V', 'DIN', 'GND'] }),
+  audio_jack: () => box({ right: ['TIP', 'RING', 'SLEEVE'] }),
+  // ── 확장 카탈로그 전용 회로도 기호 ──
+  resistor_power: () => SYMBOLS.resistor(),
+  capacitor_film: () => SYMBOLS.capacitor(),
+  supercap: () => SYMBOLS.capacitor_pol(),
+  trimmer_pot: () => SYMBOLS.potentiometer(),
+  thermistor: () => ({
+    pins: two('1', '2'),
+    shapes: [
+      { k: 'path', d: 'M-3 0H-1.8M1.8 0H3M-1.5 1.2L1.2 -1.2H1.8' },
+      { k: 'rect', x: -1.8, y: -0.7, w: 3.6, h: 1.4 },
+    ],
+    body: BODY2,
+    rotatable: true,
+  }),
+  varistor: () => ({
+    pins: two('1', '2'),
+    shapes: [
+      { k: 'path', d: 'M-3 0H-1.8M1.8 0H3M-1.5 1.2L1.5 -1.2M-1.5 1.2H-2' },
+      { k: 'rect', x: -1.8, y: -0.7, w: 3.6, h: 1.4 },
+    ],
+    body: BODY2,
+    rotatable: true,
+  }),
+  ferrite_bead: () => SYMBOLS.inductor(),
+  tvs_diode: () => SYMBOLS.zener(),
+  diode_fast: () => SYMBOLS.diode(),
+  ir_led: () => SYMBOLS.led(),
+  photodiode: () => ({
+    pins: two('A', 'K'),
+    shapes: [
+      { k: 'path', d: 'M-3 0H-1M1 0H3M1 -1V1M-0.9 -2.3L-0.1 -1.5M0.2 -2.3L1 -1.5' },
+      { k: 'path', d: 'M-1 -1L1 0L-1 1Z', fill: true },
+    ],
+    body: BODY2,
+    rotatable: true,
+  }),
+  led_bicolor: () => box({ left: ['R', 'G'], right: ['K'] }),
+  crystal_32k: () => SYMBOLS.crystal(),
+  pmos: () => pmosfet(),
+  jfet: () => ({
+    pins: [{ name: 'G', x: -3, y: 0, dir: 'l' }, { name: 'D', x: 1, y: -3, dir: 'u' }, { name: 'S', x: 1, y: 3, dir: 'd' }],
+    shapes: [
+      { k: 'circle', cx: 0.2, cy: 0, r: 1.9 },
+      { k: 'path', d: 'M-3 0H-0.4M-0.4 -1.2V1.2M-0.4 -0.9H1V-3M-0.4 0.9H1V3' },
+      { k: 'path', d: 'M-0.4 0L-1.1 -0.35L-1.1 0.35Z', fill: true },
+    ],
+    body: { x1: -2, y1: -2, x2: 2, y2: 2 },
+    rotatable: true,
+  }),
+  darlington_npn: () => SYMBOLS.npn(),
+  bjt_power_npn: () => SYMBOLS.npn(),
+  bjt_power_pnp: () => SYMBOLS.pnp(),
+  igbt: () => ({
+    pins: [{ name: 'G', x: -3, y: 0, dir: 'l' }, { name: 'C', x: 1, y: -3, dir: 'u' }, { name: 'E', x: 1, y: 3, dir: 'd' }],
+    shapes: [
+      { k: 'circle', cx: 0.2, cy: 0, r: 1.9 },
+      { k: 'path', d: 'M-3 0H-0.9M-0.9 -1V1M-0.4 -1.1V1.1M-0.4 -0.5L1 -1.5V-3M-0.4 0.5L1 1.5V3' },
+      { k: 'path', d: 'M0.7 1.3L0.15 0.65L-0.1 1.2Z', fill: true },
+    ],
+    body: { x1: -2, y1: -2, x2: 2, y2: 2 },
+    rotatable: true,
+  }),
+  triac: () => box({ left: ['G'], top: ['MT2'], bottom: ['MT1'] }),
+  scr: () => box({ left: ['G'], top: ['A'], bottom: ['K'] }),
+  opto_triac: () => box({ left: ['A', 'K', 'NC1'], right: ['MT2', 'MT1', 'NC2'] }),
+  tl431: () => box({ left: ['REF'], top: ['K'], bottom: ['A'] }),
+  regulator_12v: () => box({ left: ['IN'], right: ['OUT'], bottom: ['GND'] }),
+  regulator_neg5v: () => box({ left: ['IN'], right: ['OUT'], bottom: ['GND'] }),
+  regulator_neg12v: () => box({ left: ['IN'], right: ['OUT'], bottom: ['GND'] }),
+  ams1117_mod: () => box({ left: ['VIN'], right: ['VOUT'], bottom: ['GND'] }),
+  fuse_5x20: () => SYMBOLS.polyfuse(),
+  battery_aa2: () => SYMBOLS.battery_cr2032(),
+  battery_9v: () => SYMBOLS.battery_cr2032(),
+  battery_18650: () => SYMBOLS.battery_cr2032(),
+  solar_in: () => SYMBOLS.power_in(),
+  button_big: () => SYMBOLS.button(),
+  reed_sw: () => SYMBOLS.button(),
+  tilt_sw: () => SYMBOLS.button(),
+  toggle_sw: () => box({ left: ['COM'], right: ['1', '3'] }),
+  limit_sw: () => box({ left: ['COM'], right: ['NO', 'NC'] }),
+  speaker: () => SYMBOLS.buzzer(),
+  piezo_disc: () => ({
+    pins: two('1', '2'),
+    shapes: [{ k: 'circle', cx: 0, cy: 0, r: 1.5 }, { k: 'path', d: 'M-3 0H-1.5M1.5 0H3M-0.6 -0.8V0.8M0.6 -0.8V0.8' }],
+    body: { x1: -1.6, y1: -1.6, x2: 1.6, y2: 1.6 },
+    rotatable: true,
+  }),
+  dc_motor: () => ({
+    pins: [{ name: '+', x: 0, y: -3, dir: 'u' }, { name: '-', x: 0, y: 3, dir: 'd' }],
+    shapes: [
+      { k: 'circle', cx: 0, cy: 0, r: 1.6 },
+      { k: 'path', d: 'M0 -3V-1.6M0 1.6V3' },
+      { k: 'text', x: 0, y: 0.4, t: 'M', size: 1.4, anchor: 'middle' },
+    ],
+    body: { x1: -1.7, y1: -1.7, x2: 1.7, y2: 1.7 },
+    rotatable: true,
+  }),
+  vib_motor: () => SYMBOLS.dc_motor(),
+  electret_mic: () => ({
+    pins: [{ name: '+', x: 0, y: -3, dir: 'u' }, { name: '-', x: 0, y: 3, dir: 'd' }],
+    shapes: [
+      { k: 'circle', cx: 0, cy: 0, r: 1.5 },
+      { k: 'path', d: 'M0 -3V-1.5M0 1.5V3M-1.5 -1.1V1.1' },
+    ],
+    body: { x1: -1.6, y1: -1.6, x2: 1.6, y2: 1.6 },
+    rotatable: true,
+  }),
+  ssr_mod: () => box({ left: ['IN+', 'IN-'], right: ['LOAD1', 'LOAD2'] }),
+  test_point: () => ({
+    pins: [{ name: 'TP', x: 0, y: 2, dir: 'd' }],
+    shapes: [{ k: 'circle', cx: 0, cy: 0, r: 0.9 }, { k: 'path', d: 'M0 0.9V2' }],
+    body: { x1: -1, y1: -1, x2: 1, y2: 1 },
+    rotatable: true,
+  }),
 };
 
 function mosfet(): SchSymbol {
@@ -262,7 +440,22 @@ function mosfet(): SchSymbol {
   };
 }
 
+function pmosfet(): SchSymbol {
+  return {
+    pins: [{ name: 'G', x: -3, y: 0, dir: 'l' }, { name: 'S', x: 1, y: -3, dir: 'u' }, { name: 'D', x: 1, y: 3, dir: 'd' }],
+    shapes: [
+      { k: 'circle', cx: 0.2, cy: 0, r: 1.9 },
+      { k: 'path', d: 'M-3 0H-0.9M-0.9 -1V1M-0.4 -1.2V-0.6M-0.4 -0.3V0.3M-0.4 0.6V1.2M-0.4 -0.9H1V-3M-0.4 0.9H1V3M-0.4 0H1V-0.9' },
+      { k: 'path', d: 'M0.3 0L-0.3 -0.3L-0.3 0.3Z', fill: true },
+    ],
+    body: { x1: -2, y1: -2, x2: 2, y2: 2 },
+    rotatable: true,
+  };
+}
+
 const cache = new Map<string, SchSymbol>();
+const TOP_PWR_RE = /^(VCC\d*|VDD|V\+|VS\+|5V|3V3|VIN|RAW|VBAT|VMOT|VREF|AVCC|AREF|COM)$/i;
+const BOT_GND_RE = /^(GND|VSS|AGND|DGND|V-|VS-|VEE)$/i;
 
 export function symbolFor(type: string): SchSymbol {
   let s = cache.get(type);
@@ -270,13 +463,32 @@ export function symbolFor(type: string): SchSymbol {
   const make = SYMBOLS[type];
   if (make) s = make();
   else {
-    // 핀 헤더, 범용 DIP 등: 핀 번호 순서대로 상자 기호
+    // 핀 헤더, 범용 DIP, IC, 모듈: 핀 특성에 맞게 상자 기호 자동 구성
     const def = getDef(type);
     const names = [...new Set((def?.footprint.pads ?? []).map((p) => p.pin))];
-    if (/^header/.test(type)) s = box({ right: names });
-    else {
+    if (/^header2x/.test(type)) {
+      s = box({
+        left: names.filter((_, i) => i % 2 === 0),
+        right: names.filter((_, i) => i % 2 === 1),
+      });
+    } else if (
+      /^header\d|^jst_xh|^terminal|^ac_in|^usb_|^midi_|^rca_|^bnc_|^rj45_|^db9_|^stepper_|^lcd_|^tft_|^l298n_|^sd_card_|^rtc_ds3231|^gps_|^hc05_|^lora_|^ina219_|^joystick|^ir_rx|^pir_|^mq_|^soil_|^hx711|^vl53l0x|^bh1750/.test(type)
+    ) {
+      s = box({ right: names });
+    } else if (/^ic_dip/.test(type)) {
       const half = Math.ceil(names.length / 2);
       s = box({ left: names.slice(0, half), right: names.slice(half).reverse() });
+    } else {
+      const top = names.filter((n) => TOP_PWR_RE.test(n));
+      const bottom = names.filter((n) => BOT_GND_RE.test(n));
+      const sig = names.filter((n) => !TOP_PWR_RE.test(n) && !BOT_GND_RE.test(n));
+      const half = Math.ceil(sig.length / 2);
+      s = box({
+        left: sig.slice(0, half),
+        right: sig.slice(half),
+        top,
+        bottom,
+      });
     }
   }
   cache.set(type, s);

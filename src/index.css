@@ -281,6 +281,10 @@ code, kbd {
 .pins td:first-child { font-family: var(--mono); width: 60px; color: var(--text-dim); }
 .net-tag { color: var(--info); font-family: var(--mono); font-size: 11px; }
 .search { width: 100%; }
+.lib-cats { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 4px; }
+.lib-cat { height: 24px; padding: 0 7px; font-size: 11px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-muted); gap: 4px; }
+.lib-cat em { font-style: normal; font-size: 10px; opacity: .72; }
+.lib-cat.active { background: var(--accent-soft, rgba(59, 130, 246, .16)); border-color: var(--accent); color: var(--text); font-weight: 500; }
 .lib-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .lib-item { flex-direction: column; align-items: flex-start; height: auto; text-align: left; padding: 6px 8px; gap: 0; white-space: normal; }
 .lib-item b { font-size: 12px; font-weight: 500; }

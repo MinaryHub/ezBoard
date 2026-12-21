@@ -56,12 +56,46 @@ const EN: Record<string, En> = {
   buck_mod: { name: 'DC-DC buck module', desc: 'Step-down converter module (LM2596/MP1584) for efficient 12–24V to 5V/3.3V conversion at higher currents.', pinHelp: 'IN+, IN- (input), OUT+, OUT- (regulated output)' },
   relay_5v: { name: '5V relay (SRD-05VDC)', desc: 'Electromechanical switch for high-power loads. Drive the coil via a transistor/ULN2003 and add a reverse flyback diode (1N4007) across COIL1–COIL2.', pinHelp: 'COIL1/COIL2 (coil), COM (common), NO (normally open), NC (normally closed)' },
   header2x4: { name: '2×4 pin header (8-pin)', desc: 'Dual-row 8-pin header for NRF24L01 modules, ISP programmers, or SPI expansion.', pinHelp: '1–8 (top 1,3,5,7 / bottom 2,4,6,8)' },
+  inductor: { name: 'Inductor (coil)', desc: 'Smooths current changes for noise filters and DC-DC circuits. No polarity.', pinHelp: '1, 2 (no direction)' },
+  schottky: { name: 'Schottky diode', desc: 'Fast diode with low forward drop (~0.3V), great for reverse-polarity protection and switching circuits. Banded side is K.', pinHelp: 'A = anode, K = cathode (band)' },
+  led_3mm: { name: 'LED (3mm compact)', desc: 'Compact 3mm indicator LED. Always use a series current-limiting resistor.', pinHelp: 'A = anode (+, long leg), K = cathode (-, short leg)', value: 'Green' },
+  pmos_power: { name: 'P-MOSFET (power)', desc: 'Power P-channel MOSFET for high-side (+) power switching and reverse-polarity protection.', pinHelp: 'G = gate, D = drain (load), S = source (+ rail)' },
+  optocoupler: { name: 'Optocoupler (isolated)', desc: 'Electrically isolates two circuits using an internal LED and phototransistor for safe signal transfer.', pinHelp: '1 A (LED +), 2 K (LED -), 3 E (emitter), 4 C (collector)' },
+  bridge_rect: { name: 'Bridge rectifier', desc: '4-pin full-wave rectifier that converts AC or non-polarized input into DC (+/-).', pinHelp: 'AC1, AC2 (AC input), + (DC +), - (DC -)' },
+  battery_cr2032: { name: 'Coin cell holder (CR2032)', desc: 'Through-hole 3V CR2032 coin battery holder for compact low-power boards.', pinHelp: '+ = battery positive (3V), - = negative (GND)' },
+  tp4056_mod: { name: 'Li-Ion charger module (TP4056)', desc: 'USB-C 1A charger & protection module for 3.7V Li-Ion / Li-Po batteries (18650, etc.).', pinHelp: 'IN+/IN- (5V in), B+/B- (battery), OUT+/OUT- (protected load output)' },
+  boost_mod: { name: 'DC-DC boost module (step-up)', desc: 'Step-up converter module (MT3608) that boosts 3.7V/5V input to 5V–12V+.', pinHelp: 'IN+, IN- (input), OUT+, OUT- (boosted output)' },
+  attiny85: { name: 'ATtiny85 microcontroller', desc: 'Tiny 8-pin Arduino-compatible MCU for ultra-compact timers, LED controllers, and sensors.', pinHelp: '1 PB5(RST), 2 PB3, 3 PB4, 4 GND, 5 PB0(SDA), 6 PB1, 7 PB2(SCL), 8 VCC' },
+  atmega328p: { name: 'ATmega328P (DIP-28)', desc: 'Standalone Arduino Uno/Nano 28-pin DIP MCU. Pair with a 16MHz crystal and 100nF decoupling capacitors.', pinHelp: 'PC6(RST), PD0–PD7, PB0–PB7 (PB6/7 crystal), PC0–PC5 (A0–A5), VCC, AVCC, AREF, GND' },
+  lm386: { name: 'Audio amplifier IC', desc: 'Low-voltage audio amp that drives an 8Ω speaker directly from small signals.', pinHelp: '1 GAIN1, 2 IN-, 3 IN+, 4 GND, 5 OUT (via coupling cap), 6 VCC, 7 BYP, 8 GAIN8' },
+  pcf8574: { name: 'I2C GPIO expander IC', desc: 'Adds 8 extra digital I/O pins (P0–P7) over just two I2C lines (SDA/SCL). Set address with A0–A2.', pinHelp: 'A0–A2 (address), P0–P7 (8-bit I/O), INT, SCL, SDA, VCC, GND' },
+  d1_mini: { name: 'Wemos D1 Mini (ESP8266)', desc: 'Compact Wi-Fi dev board. GPIOs are 3.3V only; power via 5V pin or USB.', pinHelp: 'D0–D8 (3.3V GPIO, D1=SCL, D2=SDA), A0 (analog), TX/RX, RST, 3V3, 5V, GND' },
+  xiao_esp32c3: { name: 'Seeed XIAO ESP32-C3', desc: 'Thumb-sized USB-C Wi-Fi/BLE dev board with 3.3V logic in a 14-pin footprint.', pinHelp: 'D0–D10 (D4=SDA, D5=SCL, D6=TX, D7=RX), 3V3, GND, 5V' },
+  rotary_enc: { name: 'Rotary encoder (EC11)', desc: 'Endless rotary knob with integrated push switch for menus, volume, and parameter dialing.', pinHelp: 'CLK/DT (quadrature), GND (common), SW1/SW2 (push switch)' },
+  dip_sw4: { name: '4-position DIP switch', desc: '4-channel mini toggle switch block for setting board modes or I2C addresses.', pinHelp: '1A–1B, 2A–2B, 3A–3B, 4A–4B (each switch pair)' },
+  bme280: { name: 'Temp / Humidity / Pressure (BME280)', desc: 'Precision 3.3V I2C environmental sensor module socket (temperature, humidity, barometric pressure).', pinHelp: 'VCC (3.3V), GND, SCL (clock), SDA (data)' },
+  mpu6050: { name: '6-axis Gyro / Accel (MPU6050)', desc: '6-axis IMU module (GY-521) socket for tilt, motion, and gesture sensing over I2C.', pinHelp: 'VCC, GND, SCL, SDA, XDA, XCL, AD0 (address), INT' },
+  seg7: { name: '7-segment LED (1-digit)', desc: 'Single-digit 7-segment display (standard 5161AS common cathode). Add a resistor per segment (A–G, DP).', pinHelp: 'A–G (segments), DP (decimal point), COM (common cathode GND, pins 3 & 8)' },
+  ws2812_hdr: { name: 'NeoPixel LED header (WS2812B)', desc: '3-pin header for addressable RGB LED strips (WS2812B). Add a 330Ω series resistor on DIN and a bulk cap on 5V.', pinHelp: '5V (power +), DIN (data), GND' },
+  audio_jack: { name: '3.5mm audio jack (TRS)', desc: 'Standard 3.5mm stereo TRS jack for headphones, speakers, or line-in audio.', pinHelp: 'SLEEVE (GND), RING (Right), TIP (Left / mono)' },
 };
+
+import { EXTRA_EN } from './libraryCatalog.i18n';
 
 const en = (def: PartDef): En | undefined => {
   if (EN[def.type]) return EN[def.type];
+  if (EXTRA_EN[def.type]) return EXTRA_EN[def.type];
   const dip = def.type.match(/^ic_dip(\d+)$/);
   if (dip) return { name: `Generic IC (DIP-${dip[1]})`, desc: `A ${dip[1]}-pin DIP IC. Connect by pin number (1–${dip[1]}). Pin 1 is next to the dot mark.`, pinHelp: `1 – ${dip[1]}` };
+  const hdr2x = def.type.match(/^header2x(\d+)$/);
+  if (hdr2x) {
+    const cols = Number(hdr2x[1]);
+    return {
+      name: `2×${cols} pin header (${cols * 2}-pin)`,
+      desc: `Dual-row ${cols * 2}-pin IDC/expansion header (2.54mm pitch) for ribbon cables, programmers, or shields.`,
+      pinHelp: `1–${cols * 2} (odd pins top row / even pins bottom row)`,
+    };
+  }
   const hdr = def.type.match(/^header(\d+)$/);
   if (hdr) return { name: `Pin header, ${hdr[1]} pins`, desc: `A ${hdr[1]}-pin connector for external sensors, modules, or wires.`, pinHelp: `1 – ${hdr[1]}` };
   const jst = def.type.match(/^jst_xh(\d+)$/);
