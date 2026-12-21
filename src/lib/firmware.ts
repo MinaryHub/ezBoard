@@ -3,7 +3,10 @@ import type { Part, Project } from '../types';
 import type { Lang } from '../i18n';
 import { isPowerNet } from './router';
 
-export type McuKind = 'arduino_nano' | 'esp32_devkit' | 'pico';
+export type McuKind =
+  | 'arduino_nano' | 'arduino_pro_mini'
+  | 'esp32_devkit' | 'esp32_s3_mini' | 'd1_mini' | 'xiao_esp32c3'
+  | 'pico' | 'stm32_bluepill' | 'teensy40';
 
 export interface McuPinMapping {
   pin: string;
@@ -13,7 +16,11 @@ export interface McuPinMapping {
   role: 'led' | 'button' | 'buzzer' | 'servo' | 'dht' | 'i2c_sda' | 'i2c_scl' | 'relay' | 'other';
 }
 
-const MCU_TYPES = new Set<string>(['arduino_nano', 'esp32_devkit', 'pico']);
+const MCU_TYPES = new Set<string>([
+  'arduino_nano', 'arduino_pro_mini',
+  'esp32_devkit', 'esp32_s3_mini', 'd1_mini', 'xiao_esp32c3',
+  'pico', 'stm32_bluepill', 'teensy40',
+]);
 
 export function detectMcu(project: Project): Part | null {
   return project.parts.find((p) => MCU_TYPES.has(p.type)) ?? null;
@@ -33,14 +40,21 @@ function pinToGpio(mcuType: McuKind, pin: string): string {
     const m = u.match(/^D(\d+)$/);
     return m ? m[1] : u;
   }
-  // arduino_nano
+  if (mcuType === 'esp32_s3_mini') {
+    const m = u.match(/^GPIO(\d+)$/);
+    return m ? m[1] : u;
+  }
+  if (mcuType === 'd1_mini' || mcuType === 'xiao_esp32c3' || mcuType === 'stm32_bluepill') {
+    return u;
+  }
+  // arduino_nano / arduino_pro_mini / teensy40
   const m = u.match(/^D(\d+)$/);
   return m ? m[1] : u;
 }
 
 function isGpioPin(pin: string): boolean {
   const u = pin.toUpperCase();
-  return /^(?:D\d+|A\d+|GP\d+|VP|VN|TX2|RX2)$/.test(u);
+  return /^(?:D\d+|A\d+|GP\d+|GPIO\d+|P[A-C]\d+|VP|VN|TX2|RX2)$/.test(u);
 }
 
 /** 넷리스트를 한 단계(직렬 저항·트랜지스터 너머까지) 추적해 MCU 핀별 연결 장치 파악 */
@@ -69,6 +83,16 @@ export function analyzeMcuPins(project: Project, mcu: Part): McuPinMapping[] {
   const out: McuPinMapping[] = [];
   const seen = new Set<string>();
   const mcuLower = mcu.ref.toLowerCase();
+  const PASS_THROUGH = new Set([
+    'resistor', 'resistor_power', 'npn', 'pnp', 'nmos', 'pmos',
+    'nmos_power', 'pmos_power', 'darlington_npn', 'bjt_power_npn', 'bjt_power_pnp',
+  ]);
+  const I2C_TYPES = new Set([
+    'oled_i2c', 'bme280', 'mpu6050', 'pcf8574', 'mcp23017', 'ds1307', 'eeprom_24c',
+    'rtc_ds3231_mod', 'ina219_mod', 'vl53l0x', 'bh1750', 'lcd_1602_i2c',
+  ]);
+  const LED_TYPES = new Set(['led', 'led_3mm', 'rgb_led', 'ir_led', 'led_bicolor']);
+  const BTN_TYPES = new Set(['button', 'button_big', 'switch', 'toggle_sw', 'limit_sw', 'reed_sw', 'tilt_sw', 'rotary_enc']);
 
   for (const net of project.nets) {
     if (isPowerNet(net.name)) continue;
@@ -84,7 +108,7 @@ export function analyzeMcuPins(project: Project, mcu: Part): McuPinMapping[] {
       if (!p) continue;
       neighbors.add(p);
       // 직렬 저항·트랜지스터 건너편 부품 추적
-      if (p.type === 'resistor' || p.type === 'npn' || p.type === 'nmos') {
+      if (PASS_THROUGH.has(p.type)) {
         for (const nextNetName of netsByPart.get(p.ref.toLowerCase()) ?? []) {
           if (nextNetName === net.name || isPowerNet(nextNetName)) continue;
           const nn = netByName.get(nextNetName);
@@ -100,33 +124,35 @@ export function analyzeMcuPins(project: Project, mcu: Part): McuPinMapping[] {
 
     const list = [...neighbors];
     const hasType = (t: string) => list.find((p) => p.type === t);
+    const i2cPart = list.find((p) => I2C_TYPES.has(p.type));
+    const ledPart = list.find((p) => LED_TYPES.has(p.type));
+    const btnPart = list.find((p) => BTN_TYPES.has(p.type));
     let role: McuPinMapping['role'] = 'other';
     let target = list.map((p) => `${p.ref}(${p.value || p.type})`).join(', ') || net.name;
-    if (/^sda$/i.test(net.name) || list.some((p) => p.type === 'oled_i2c') && /sda|d21|a4/i.test(net.name + mcuPins[0].pin)) {
+    if (/^sda$/i.test(net.name) || (i2cPart && /sda|d21|a4|d2|d4|pb7|gpio8/i.test(net.name + mcuPins[0].pin))) {
       role = 'i2c_sda';
-      target = hasType('oled_i2c')?.ref ?? 'I2C SDA';
-    } else if (/^scl$/i.test(net.name) || list.some((p) => p.type === 'oled_i2c') && /scl|d22|a5/i.test(net.name + mcuPins[0].pin)) {
+      target = i2cPart?.ref ?? 'I2C SDA';
+    } else if (/^scl$/i.test(net.name) || (i2cPart && /scl|d22|a5|d1|d5|pb6|gpio9/i.test(net.name + mcuPins[0].pin))) {
       role = 'i2c_scl';
-      target = hasType('oled_i2c')?.ref ?? 'I2C SCL';
-    } else if (hasType('led') || hasType('rgb_led')) {
+      target = i2cPart?.ref ?? 'I2C SCL';
+    } else if (ledPart) {
       role = 'led';
-      const led = hasType('led') ?? hasType('rgb_led')!;
-      target = `${led.ref} (${led.value || 'LED'})`;
-    } else if (hasType('button') || hasType('switch_spdt')) {
+      target = `${ledPart.ref} (${ledPart.value || 'LED'})`;
+    } else if (btnPart) {
       role = 'button';
-      target = (hasType('button') ?? hasType('switch_spdt'))!.ref;
-    } else if (hasType('buzzer')) {
+      target = btnPart.ref;
+    } else if (hasType('buzzer') || hasType('piezo_disc')) {
       role = 'buzzer';
-      target = hasType('buzzer')!.ref;
+      target = (hasType('buzzer') ?? hasType('piezo_disc'))!.ref;
     } else if (hasType('servo')) {
       role = 'servo';
       target = hasType('servo')!.ref;
-    } else if (hasType('dht22')) {
+    } else if (hasType('dht22') || hasType('ds18b20')) {
       role = 'dht';
-      target = hasType('dht22')!.ref;
-    } else if (hasType('relay_5v')) {
+      target = (hasType('dht22') ?? hasType('ds18b20'))!.ref;
+    } else if (hasType('relay_5v') || hasType('ssr_mod')) {
       role = 'relay';
-      target = hasType('relay_5v')!.ref;
+      target = (hasType('relay_5v') ?? hasType('ssr_mod'))!.ref;
     }
 
     for (const mp of mcuPins) {
@@ -215,7 +241,8 @@ export function generateStarterFirmware(project: Project, lang: Lang): string {
   const sda = pins.find((p) => p.role === 'i2c_sda');
   const scl = pins.find((p) => p.role === 'i2c_scl');
   if (hasI2c) {
-    lines.push(mcuType === 'esp32_devkit' && sda && scl ? `  Wire.begin(PIN_${safeId(sda.net)}, PIN_${safeId(scl.net)});` : '  Wire.begin();');
+    const customI2c = mcuType === 'esp32_devkit' || mcuType === 'esp32_s3_mini' || mcuType === 'd1_mini' || mcuType === 'xiao_esp32c3';
+    lines.push(customI2c && sda && scl ? `  Wire.begin(PIN_${safeId(sda.net)}, PIN_${safeId(scl.net)});` : '  Wire.begin();');
   }
   const outs = pins.filter((p) => p.role === 'led' || p.role === 'buzzer' || p.role === 'relay');
   const btns = pins.filter((p) => p.role === 'button');

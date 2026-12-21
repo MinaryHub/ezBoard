@@ -309,23 +309,52 @@ function AddTab() {
   const lang = useLang((s) => s.lang);
   const t = useT();
   const [q, setQ] = useState('');
+  const [activeCat, setActiveCat] = useState<string>('all');
+  const allCats = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const d of LIBRARY_LIST) m.set(d.category, (m.get(d.category) ?? 0) + 1);
+    return [...m.entries()];
+  }, []);
   const cats = useMemo(() => {
     const m = new Map<string, typeof LIBRARY_LIST>();
+    const needle = q.trim().toLowerCase();
     for (const d of LIBRARY_LIST) {
-      const hay = `${d.name}${partName(d)}${d.type}${d.defaultValue}${d.desc}${partDesc(d)}`.toLowerCase();
-      if (q && !hay.includes(q.toLowerCase())) continue;
+      if (!needle && activeCat !== 'all' && d.category !== activeCat) continue;
+      const hay = `${d.name} ${partName(d)} ${d.type} ${d.defaultValue} ${d.desc} ${partDesc(d)}`.toLowerCase();
+      if (needle && !hay.includes(needle)) continue;
       if (!m.has(d.category)) m.set(d.category, []);
       m.get(d.category)!.push(d);
     }
     return [...m.entries()];
-  }, [q, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q, activeCat, lang]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
       <input className="search" placeholder={t('add.search')} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('add.search')} />
+      {!q.trim() && (
+        <div className="lib-cats" role="tablist" aria-label="Categories">
+          <button
+            type="button"
+            className={`lib-cat${activeCat === 'all' ? ' active' : ''}`}
+            onClick={() => setActiveCat('all')}
+          >
+            {t('add.all')} <em>{LIBRARY_LIST.length}</em>
+          </button>
+          {allCats.map(([cat, count]) => (
+            <button
+              key={cat}
+              type="button"
+              className={`lib-cat${activeCat === cat ? ' active' : ''}`}
+              onClick={() => setActiveCat(cat)}
+            >
+              {catName(cat)} <em>{count}</em>
+            </button>
+          ))}
+        </div>
+      )}
       <Html className="tip" html={t('add.tip')} />
       {cats.map(([cat, list]) => (
         <div key={cat}>
-          <div className="section-label">{catName(cat)}</div>
+          <div className="section-label">{catName(cat)} ({list.length})</div>
           <div className="lib-grid">
             {list.map((d) => (
               <button
