@@ -54,6 +54,16 @@ const P: Record<string, string> = {
   folder: 'M3 6h6l2 2h10v11H3z',
   share: 'M18 5a3 3 0 11-2.8 4M6 12a3 3 0 110 .01M18 19a3 3 0 11-2.8-4M8.6 10.7l6.8-3.4M8.6 13.3l6.8 3.4',
   code: 'M8 9l-4 3 4 3M16 9l4 3-4 3M14 6l-4 12',
+  ruler: 'M3 17L17 3l4 4L7 21 3 17zM14 6l2 2M11 9l2 2M8 12l2 2',
+  locate: 'M12 3v3M12 18v3M3 12h3M18 12h3M12 7a5 5 0 100 10 5 5 0 000-10zM12 11.5a.5.5 0 100 1 .5.5 0 000-1z',
+  alignLeft: 'M4 4v16M8 7h12v3H8zM8 14h8v3H8z',
+  alignCenterX: 'M12 3v18M6 7h12v3H6zM8 14h8v3H8z',
+  alignRight: 'M20 4v16M4 7h12v3H4zM8 14h8v3H8z',
+  alignTop: 'M4 4h16M7 8v12h3V8zM14 8v8h3V8z',
+  alignCenterY: 'M3 12h18M7 6v12h3V6zM14 8v8h3V8z',
+  alignBottom: 'M4 20h16M7 4v12h3V4zM14 8v8h3V8z',
+  distributeX: 'M4 4v16M20 4v16M10 7h4v10h-4z',
+  distributeY: 'M4 4h16M4 20h16M7 10h10v4H7z',
 };
 
 export type IconName = keyof typeof P;

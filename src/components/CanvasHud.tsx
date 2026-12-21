@@ -1,5 +1,6 @@
 // 캔버스 플로팅 HUD: 우하단 줌 컨트롤 + 하단 중앙 선택 부품 빠른 액션 바
 import { useT } from '../i18n';
+import type { AlignMode } from '../store';
 import type { Part } from '../types';
 import Icon from './Icon';
 
@@ -9,6 +10,10 @@ interface Props {
   onZoomOut: () => void;
   onFit: () => void;
   selectedPart?: Part;
+  selectedCount?: number;
+  onAlign?: (mode: AlignMode) => void;
+  onDeleteAll?: () => void;
+  onClearSel?: () => void;
   onRotate?: () => void;
   onToggleLock?: () => void;
   onDuplicate?: () => void;
@@ -24,6 +29,10 @@ export default function CanvasHud({
   onZoomOut,
   onFit,
   selectedPart,
+  selectedCount = 0,
+  onAlign,
+  onDeleteAll,
+  onClearSel,
   onRotate,
   onToggleLock,
   onDuplicate,
@@ -32,6 +41,7 @@ export default function CanvasHud({
   onFlipBack,
 }: Props) {
   const t = useT();
+  const isMulti = selectedCount > 1;
   return (
     <>
       {realBack && onFlipBack && (
@@ -39,7 +49,60 @@ export default function CanvasHud({
           <Icon name="flip" size={13} />{t('rb.flipBack')}
         </button>
       )}
-      {selectedPart && (
+      {isMulti ? (
+        <div className="sel-bar sel-bar-multi" role="toolbar" aria-label={t('multi.selected', { n: selectedCount })}>
+          <span className="sel-ref">
+            <b>{t('multi.selected', { n: selectedCount })}</b>
+          </span>
+          {onAlign && (
+            <>
+              <button type="button" className="ghost small" onClick={() => onAlign('left')} data-tip={t('multi.alignLeft')} aria-label={t('multi.alignLeft')}>
+                <Icon name="alignLeft" size={14} />
+              </button>
+              <button type="button" className="ghost small" onClick={() => onAlign('centerX')} data-tip={t('multi.alignCenterX')} aria-label={t('multi.alignCenterX')}>
+                <Icon name="alignCenterX" size={14} />
+              </button>
+              <button type="button" className="ghost small" onClick={() => onAlign('right')} data-tip={t('multi.alignRight')} aria-label={t('multi.alignRight')}>
+                <Icon name="alignRight" size={14} />
+              </button>
+              <span className="sel-sep" />
+              <button type="button" className="ghost small" onClick={() => onAlign('top')} data-tip={t('multi.alignTop')} aria-label={t('multi.alignTop')}>
+                <Icon name="alignTop" size={14} />
+              </button>
+              <button type="button" className="ghost small" onClick={() => onAlign('centerY')} data-tip={t('multi.alignCenterY')} aria-label={t('multi.alignCenterY')}>
+                <Icon name="alignCenterY" size={14} />
+              </button>
+              <button type="button" className="ghost small" onClick={() => onAlign('bottom')} data-tip={t('multi.alignBottom')} aria-label={t('multi.alignBottom')}>
+                <Icon name="alignBottom" size={14} />
+              </button>
+              {selectedCount >= 3 && (
+                <>
+                  <span className="sel-sep" />
+                  <button type="button" className="ghost small" onClick={() => onAlign('distributeX')} data-tip={t('multi.distX')} aria-label={t('multi.distX')}>
+                    <Icon name="distributeX" size={14} />
+                  </button>
+                  <button type="button" className="ghost small" onClick={() => onAlign('distributeY')} data-tip={t('multi.distY')} aria-label={t('multi.distY')}>
+                    <Icon name="distributeY" size={14} />
+                  </button>
+                </>
+              )}
+            </>
+          )}
+          {onDeleteAll && (
+            <>
+              <span className="sel-sep" />
+              <button type="button" className="ghost small danger" onClick={onDeleteAll} data-tip={t('multi.deleteAll')} aria-label={t('multi.deleteAll')}>
+                <Icon name="trash" size={14} />
+              </button>
+            </>
+          )}
+          {onClearSel && (
+            <button type="button" className="ghost small" onClick={onClearSel} aria-label={t('common.close')}>
+              <Icon name="close" size={13} />
+            </button>
+          )}
+        </div>
+      ) : selectedPart && (
         <div className="sel-bar" role="toolbar" aria-label={selectedPart.ref}>
           <span className="sel-ref">
             <b>{selectedPart.ref}</b>

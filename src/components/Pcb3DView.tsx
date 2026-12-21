@@ -48,7 +48,7 @@ export default function Pcb3DView() {
   const appearance = useStore((s) => s.appearance);
   const fitTick = useStore((s) => s.fitTick);
   const lastRoute = useStore((s) => s.lastRoute);
-  const { select, rotatePart, toggleLockPart, duplicatePart, deletePart, undo, redo } = useStore.getState();
+  const { select, rotatePart, toggleLockPart, duplicatePart, deletePart, setRealSide } = useStore.getState();
   const t = useT();
 
   const hostRef = useRef<HTMLDivElement>(null);
@@ -368,17 +368,52 @@ export default function Pcb3DView() {
     }
   }, [realSide, moveCameraTo]);
 
-  // 4. 화면 맞춤 요청 (fitTick) 및 보드 크기 변경 시 카메라 자동 프레임
+  const selectPreset = useCallback((mode: CameraPreset) => {
+    const nextSide = mode === 'bottom' ? 'bottom' : 'top';
+    prevSideRef.current = nextSide;
+    if (useStore.getState().realSide !== nextSide) setRealSide(nextSide);
+    moveCameraTo(mode, false);
+  }, [moveCameraTo, setRealSide]);
+
+  // 4. 화면 맞춤 요청 (fitTick), 보드 크기 변경, 빈 보드에서 회로 로드 시 카메라 자동 프레임
   const prevFitRef = useRef(fitTick);
   const prevBoardKeyRef = useRef(`${project.board.width}x${project.board.height}`);
+  const prevHadPartsRef = useRef(project.parts.length > 0);
   useEffect(() => {
     const bkey = `${project.board.width}x${project.board.height}`;
-    if (prevFitRef.current !== fitTick || prevBoardKeyRef.current !== bkey) {
+    const hasParts = project.parts.length > 0;
+    const loadedFromEmpty = !prevHadPartsRef.current && hasParts;
+    prevHadPartsRef.current = hasParts;
+    if (prevFitRef.current !== fitTick || prevBoardKeyRef.current !== bkey || loadedFromEmpty) {
       prevFitRef.current = fitTick;
       prevBoardKeyRef.current = bkey;
       moveCameraTo(preset, false);
     }
-  }, [fitTick, project.board.width, project.board.height, preset, moveCameraTo]);
+  }, [fitTick, project.board.width, project.board.height, project.parts.length, preset, moveCameraTo]);
+
+  // 4b. Locate 요청 시 선택 부품 위치로 3D 카메라 포커스 이동
+  const locateReq = useStore((s) => s.locateReq);
+  const lastLocateTick = useRef(0);
+  useEffect(() => {
+    if (!locateReq || locateReq.tick === lastLocateTick.current) return;
+    const cam = cameraRef.current;
+    const ctrl = controlsRef.current;
+    const part = project.parts.find((p) => p.ref === locateReq.ref);
+    if (!cam || !ctrl || !part) return;
+    lastLocateTick.current = locateReq.tick;
+    const { width: bw, height: bh } = project.board;
+    const target = new THREE.Vector3(part.x - bw / 2, PCB_THICKNESS / 2 + 1.5, part.y - bh / 2);
+    const offset = cam.position.clone().sub(ctrl.target);
+    const dist = Math.min(offset.length(), Math.max(36, baseDistRef.current * 0.7));
+    offset.setLength(dist);
+    animTargetRef.current = {
+      startPos: cam.position.clone(),
+      startTarget: ctrl.target.clone(),
+      pos: target.clone().add(offset),
+      target,
+      progress: 0,
+    };
+  }, [locateReq, project.parts, project.board]);
 
   // 5. 보드·부품·배선·실크스크린 3D 지오메트리 재구축
   useEffect(() => {
@@ -386,115 +421,120 @@ export default function Pcb3DView() {
     const partsGroup = partsGroupRef.current;
     if (!boardGroup || !partsGroup) return;
 
-    // 이전 리소스 정리
-    bagRef.current?.dispose();
-    texDisposeRef.current?.();
-    for (let i = boardGroup.children.length - 1; i >= 0; i--) {
-      const c = boardGroup.children[i];
-      if (c !== partsGroup) boardGroup.remove(c);
-    }
-    partsGroup.clear();
-    selMeshRef.current = null;
+    try {
+      // 이전 리소스 정리
+      bagRef.current?.dispose();
+      texDisposeRef.current?.();
+      for (let i = boardGroup.children.length - 1; i >= 0; i--) {
+        const c = boardGroup.children[i];
+        if (c !== partsGroup) boardGroup.remove(c);
+      }
+      partsGroup.clear();
+      selMeshRef.current = null;
 
-    const bag = new ResourceBag();
-    bagRef.current = bag;
-    const M = createSharedMaterials(bag);
-    const { width: bw, height: bh } = project.board;
-    const holes = mountingHoles(project);
-    const theme = SOLDERMASK_THEMES[maskTheme];
+      const bag = new ResourceBag();
+      bagRef.current = bag;
+      const M = createSharedMaterials(bag);
+      const { width: bw, height: bh } = project.board;
+      const holes = mountingHoles(project);
+      const theme = SOLDERMASK_THEMES[maskTheme];
 
-    // FR-4 기판 본체 (M3 나사 구멍 실제 관통)
-    const shape = createRoundedBoardShape(bw, bh, 1.0, holes);
-    const coreGeo = bag.geo(new THREE.ExtrudeGeometry(shape, { depth: PCB_THICKNESS, bevelEnabled: false, curveSegments: 20 }));
-    coreGeo.rotateX(Math.PI / 2);
-    coreGeo.translate(0, PCB_THICKNESS / 2, 0);
-    const edgeMat = bag.mat(new THREE.MeshStandardMaterial({ color: theme.edge, roughness: 0.72, metalness: 0.04 }));
-    const capMat = bag.mat(new THREE.MeshStandardMaterial({ color: theme.mask, roughness: theme.roughness, metalness: 0.05 }));
-    const coreMesh = new THREE.Mesh(coreGeo, [capMat, edgeMat]);
-    coreMesh.castShadow = true;
-    coreMesh.receiveShadow = true;
-    boardGroup.add(coreMesh);
+      // FR-4 기판 본체 (M3 나사 구멍 실제 관통)
+      const shape = createRoundedBoardShape(bw, bh, 1.0, holes);
+      const coreGeo = bag.geo(new THREE.ExtrudeGeometry(shape, { depth: PCB_THICKNESS, bevelEnabled: false, curveSegments: 20 }));
+      coreGeo.rotateX(Math.PI / 2);
+      coreGeo.translate(0, PCB_THICKNESS / 2, 0);
+      const edgeMat = bag.mat(new THREE.MeshStandardMaterial({ color: theme.edge, roughness: 0.72, metalness: 0.04 }));
+      const capMat = bag.mat(new THREE.MeshStandardMaterial({ color: theme.mask, roughness: theme.roughness, metalness: 0.05 }));
+      const coreMesh = new THREE.Mesh(coreGeo, [capMat, edgeMat]);
+      coreMesh.castShadow = true;
+      coreMesh.receiveShadow = true;
+      boardGroup.add(coreMesh);
 
-    // 고해상도 윗면/아랫면 텍스처(솔더마스크 + GND 채우기 + 배선 + 패드 + 실크스크린)
-    const textures = buildBoardTextures(project, {
-      theme: maskTheme,
-      showTop: show.top,
-      showBottom: show.bottom,
-      showSilk: show.silk,
-    });
-    texDisposeRef.current = textures.dispose;
+      // 고해상도 윗면/아랫면 텍스처(솔더마스크 + GND 채우기 + 배선 + 패드 + 실크스크린)
+      const textures = buildBoardTextures(project, {
+        theme: maskTheme,
+        showTop: show.top,
+        showBottom: show.bottom,
+        showSilk: show.silk,
+      });
+      texDisposeRef.current = textures.dispose;
 
-    const topPlaneGeo = bag.geo(new THREE.PlaneGeometry(bw, bh));
-    topPlaneGeo.rotateX(-Math.PI / 2);
-    const topMat = bag.mat(new THREE.MeshStandardMaterial({
-      map: textures.topMap,
-      bumpMap: textures.topBump,
-      bumpScale: 0.06,
-      roughness: theme.roughness,
-      metalness: 0.08,
-      transparent: true,
-      alphaTest: 0.2,
-    }));
-    const topMesh = new THREE.Mesh(topPlaneGeo, topMat);
-    topMesh.position.y = PCB_THICKNESS / 2 + 0.015;
-    topMesh.receiveShadow = true;
-    boardGroup.add(topMesh);
+      const topPlaneGeo = bag.geo(new THREE.PlaneGeometry(bw, bh));
+      topPlaneGeo.rotateX(-Math.PI / 2);
+      const topMat = bag.mat(new THREE.MeshStandardMaterial({
+        map: textures.topMap,
+        bumpMap: textures.topBump,
+        bumpScale: 0.06,
+        roughness: theme.roughness,
+        metalness: 0.08,
+        transparent: true,
+        alphaTest: 0.2,
+      }));
+      const topMesh = new THREE.Mesh(topPlaneGeo, topMat);
+      topMesh.position.y = PCB_THICKNESS / 2 + 0.015;
+      topMesh.receiveShadow = true;
+      boardGroup.add(topMesh);
 
-    const botPlaneGeo = bag.geo(new THREE.PlaneGeometry(bw, bh));
-    botPlaneGeo.rotateX(Math.PI / 2);
-    const botMat = bag.mat(new THREE.MeshStandardMaterial({
-      map: textures.bottomMap,
-      bumpMap: textures.bottomBump,
-      bumpScale: 0.06,
-      roughness: theme.roughness,
-      metalness: 0.08,
-      transparent: true,
-      alphaTest: 0.2,
-    }));
-    const botMesh = new THREE.Mesh(botPlaneGeo, botMat);
-    botMesh.position.y = -PCB_THICKNESS / 2 - 0.015;
-    botMesh.receiveShadow = true;
-    boardGroup.add(botMesh);
+      const botPlaneGeo = bag.geo(new THREE.PlaneGeometry(bw, bh));
+      botPlaneGeo.rotateX(Math.PI / 2);
+      const botMat = bag.mat(new THREE.MeshStandardMaterial({
+        map: textures.bottomMap,
+        bumpMap: textures.bottomBump,
+        bumpScale: 0.06,
+        roughness: theme.roughness,
+        metalness: 0.08,
+        transparent: true,
+        alphaTest: 0.2,
+      }));
+      const botMesh = new THREE.Mesh(botPlaneGeo, botMat);
+      botMesh.position.y = -PCB_THICKNESS / 2 - 0.015;
+      botMesh.receiveShadow = true;
+      boardGroup.add(botMesh);
 
-    // 각 부품 3D 모델 배치 (좌표계: x = part.x - bw/2, y = +PCB_THICKNESS/2, z = part.y - bh/2)
-    for (const part of project.parts) {
-      const model = buildPart3D(part, bag, M);
-      model.position.set(part.x - bw / 2, PCB_THICKNESS / 2, part.y - bh / 2);
-      model.rotation.y = (-part.rot * Math.PI) / 180;
-      partsGroup.add(model);
-    }
+      // 각 부품 3D 모델 배치 (좌표계: x = part.x - bw/2, y = +PCB_THICKNESS/2, z = part.y - bh/2)
+      for (const part of project.parts) {
+        const model = buildPart3D(part, bag, M);
+        model.position.set(part.x - bw / 2, PCB_THICKNESS / 2, part.y - bh / 2);
+        model.rotation.y = (-part.rot * Math.PI) / 180;
+        partsGroup.add(model);
+      }
 
-    // 미배선 래츠네스트 3D 곡선 표시 (연결선 레이어가 켜져 있을 때)
-    if (show.ratsnest) {
-      const routedNets = new Set(project.tracks.map((tr) => tr.net));
-      const failed = new Set((lastRoute?.failed ?? []).map((f) => f.net));
-      const ratMat = bag.mat(new THREE.LineBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.85 }));
-      for (const net of project.nets) {
-        if (routedNets.has(net.name) && !failed.has(net.name)) continue;
-        for (const [a, b] of netConnections(project.parts, net)) {
-          const ax = a.ax - bw / 2, az = a.ay - bh / 2;
-          const bx = b.ax - bw / 2, bz = b.ay - bh / 2;
-          const dist = Math.hypot(bx - ax, bz - az);
-          const lift = Math.min(6, Math.max(1.2, dist * 0.14));
-          const curve = new THREE.QuadraticBezierCurve3(
-            new THREE.Vector3(ax, PCB_THICKNESS / 2 + 0.15, az),
-            new THREE.Vector3((ax + bx) / 2, PCB_THICKNESS / 2 + lift, (az + bz) / 2),
-            new THREE.Vector3(bx, PCB_THICKNESS / 2 + 0.15, bz),
-          );
-          const pts = curve.getPoints(16);
-          const geo = bag.geo(new THREE.BufferGeometry().setFromPoints(pts));
-          boardGroup.add(new THREE.Line(geo, ratMat));
+      // 미배선 래츠네스트 3D 곡선 표시 (연결선 레이어가 켜져 있을 때)
+      if (show.ratsnest) {
+        const routedNets = new Set(project.tracks.map((tr) => tr.net));
+        const failed = new Set((lastRoute?.failed ?? []).map((f) => f.net));
+        const ratMat = bag.mat(new THREE.LineBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.85 }));
+        for (const net of project.nets) {
+          if (routedNets.has(net.name) && !failed.has(net.name)) continue;
+          for (const [a, b] of netConnections(project.parts, net)) {
+            const ax = a.ax - bw / 2, az = a.ay - bh / 2;
+            const bx = b.ax - bw / 2, bz = b.ay - bh / 2;
+            const dist = Math.hypot(bx - ax, bz - az);
+            const lift = Math.min(6, Math.max(1.2, dist * 0.14));
+            const curve = new THREE.QuadraticBezierCurve3(
+              new THREE.Vector3(ax, PCB_THICKNESS / 2 + 0.15, az),
+              new THREE.Vector3((ax + bx) / 2, PCB_THICKNESS / 2 + lift, (az + bz) / 2),
+              new THREE.Vector3(bx, PCB_THICKNESS / 2 + 0.15, bz),
+            );
+            const pts = curve.getPoints(16);
+            const geo = bag.geo(new THREE.BufferGeometry().setFromPoints(pts));
+            boardGroup.add(new THREE.Line(geo, ratMat));
+          }
         }
       }
-    }
 
-    // 선택 부품 하이라이트 사각형 (선택 변경 시에도 반응하도록 별도 업데이트)
-    const selGeo = bag.geo(new THREE.BufferGeometry());
-    const selMat = bag.mat(new THREE.LineBasicMaterial({ color: '#ff9e29' }));
-    const selLoop = new THREE.LineLoop(selGeo, selMat);
-    selLoop.visible = false;
-    boardGroup.add(selLoop);
-    selMeshRef.current = selLoop;
+      // 선택 부품 하이라이트 사각형 (선택 변경 시에도 반응하도록 별도 업데이트)
+      const selGeo = bag.geo(new THREE.BufferGeometry());
+      const selMat = bag.mat(new THREE.LineBasicMaterial({ color: '#ff9e29' }));
+      const selLoop = new THREE.LineLoop(selGeo, selMat);
+      selLoop.visible = false;
+      boardGroup.add(selLoop);
+      selMeshRef.current = selLoop;
+    } catch (err) {
+      console.error('[ezBoard 3D] Scene build failed:', err);
+      setWebglError(err instanceof Error ? err.message : String(err));
+    }
   }, [project, maskTheme, show.top, show.bottom, show.silk, show.ratsnest, lastRoute]);
 
   // 6. 선택 부품 하이라이트 테두리 갱신
@@ -528,15 +568,13 @@ export default function Pcb3DView() {
       if (!el || el.getBoundingClientRect().width < 10) return;
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
         if (selected) { e.preventDefault(); duplicatePart(selected); }
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape') { select(null); return; }
-      if (e.key === 'f' || e.key === 'F' || e.key === '0') { moveCameraTo('iso', false); return; }
+      if (e.key === 'f' || e.key === 'F' || e.key === '0') { selectPreset('iso'); return; }
       if (e.key === '=' || e.key === '+') { zoomBy(0.82); return; }
       if (e.key === '-') { zoomBy(1.22); return; }
       if (!selected) return;
@@ -545,7 +583,7 @@ export default function Pcb3DView() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selected, rotatePart, duplicatePart, deletePart, select, undo, redo, moveCameraTo, zoomBy]);
+  }, [selected, rotatePart, duplicatePart, deletePart, select, selectPreset, zoomBy]);
 
   const selectedPart = useMemo(() => (selected ? project.parts.find((p) => p.ref === selected) : undefined), [selected, project.parts]);
   const hoveredPart = useMemo(() => (hoveredRef ? project.parts.find((p) => p.ref === hoveredRef) : undefined), [hoveredRef, project.parts]);
@@ -567,13 +605,13 @@ export default function Pcb3DView() {
       {/* 우상단 3D 카메라 프리셋 + 솔더마스크 색상 선택 HUD */}
       <div className="pcb3d-hud" role="toolbar" aria-label="3D view controls">
         <div className="pcb3d-seg">
-          <button type="button" className={`ghost small ${preset === 'iso' ? 'engaged' : ''}`} onClick={() => moveCameraTo('iso')} data-tip={t('pcb3d.isoTip')}>
+          <button type="button" className={`ghost small ${preset === 'iso' ? 'engaged' : ''}`} onClick={() => selectPreset('iso')} data-tip={t('pcb3d.isoTip')}>
             3D
           </button>
-          <button type="button" className={`ghost small ${preset === 'top' ? 'engaged' : ''}`} onClick={() => moveCameraTo('top')} data-tip={t('pcb3d.topTip')}>
+          <button type="button" className={`ghost small ${preset === 'top' ? 'engaged' : ''}`} onClick={() => selectPreset('top')} data-tip={t('pcb3d.topTip')}>
             {t('rb.flipFront')}
           </button>
-          <button type="button" className={`ghost small ${preset === 'bottom' ? 'engaged' : ''}`} onClick={() => moveCameraTo('bottom')} data-tip={t('pcb3d.bottomTip')}>
+          <button type="button" className={`ghost small ${preset === 'bottom' ? 'engaged' : ''}`} onClick={() => selectPreset('bottom')} data-tip={t('pcb3d.bottomTip')}>
             {t('rb.flipBack')}
           </button>
         </div>

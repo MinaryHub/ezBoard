@@ -35,14 +35,15 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
   const hasParts = project.parts.length > 0;
   const hasMcu = useMemo(() => !!detectMcu(project), [project]);
   const pendingPrompt = useStore((s) => s.pendingPrompt);
-  const { pushMessage, applyCircuit, setSettings, clearChat, requestAiPrompt, notify } = useStore.getState();
+  const { pushMessage, trimMessages, applyCircuit, setSettings, clearChat, requestAiPrompt, notify } = useStore.getState();
   const lang = useLang((s) => s.lang);
   const t = useT();
   const examples = useMemo(() => getExamples(lang), [lang]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<string | null>(null);
-  const [exOpen, setExOpen] = useState(false);
+  const [exPos, setExPos] = useState<{ left: number; top: number } | null>(null);
+  const exOpen = exPos !== null;
   const listRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const exRef = useRef<HTMLDivElement>(null);
@@ -60,12 +61,27 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
 
   useEffect(() => {
     if (!exOpen) return;
-    const close = (e: Event) => { if (!exRef.current?.contains(e.target as Node)) setExOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setExOpen(false); };
+    const close = (e: Event) => { if (!exRef.current?.contains(e.target as Node)) setExPos(null); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setExPos(null); };
+    const onResize = () => setExPos(null);
     window.addEventListener('pointerdown', close, true);
     window.addEventListener('keydown', esc);
-    return () => { window.removeEventListener('pointerdown', close, true); window.removeEventListener('keydown', esc); };
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('pointerdown', close, true);
+      window.removeEventListener('keydown', esc);
+      window.removeEventListener('resize', onResize);
+    };
   }, [exOpen]);
+
+  const toggleExamples = () => {
+    if (exOpen) { setExPos(null); return; }
+    const r = exRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const menuW = 260;
+    const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, r.left));
+    setExPos({ left, top: r.bottom + 4 });
+  };
 
   // 입력창 자동 높이 조절
   useEffect(() => {
@@ -82,14 +98,16 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
     abortRef.current = null;
   };
 
-  const send = useCallback(async (text: string) => {
+  const send = useCallback(async (text: string, opts?: { skipPushUser?: boolean }) => {
     const content = text.trim();
     if (!content || busy) return;
     const curSettings = useStore.getState().settings;
     if (!isConnected(curSettings)) { onOpenSettings(); notify(t('toast.needKey')); return; }
-    setInput('');
+    if (!opts?.skipPushUser) {
+      setInput('');
+      pushMessage({ role: 'user', content });
+    }
     const startGen = useStore.getState().sessionGen;
-    pushMessage({ role: 'user', content });
     setBusy(true);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -153,7 +171,7 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
   }, [pendingPrompt, busy, requestAiPrompt, send]);
 
   const loadExample = (i: number) => {
-    setExOpen(false);
+    setExPos(null);
     if (busy) stop();
     const ex = examples[i];
     pushMessage({ role: 'user', content: ex.prompt });
@@ -190,7 +208,17 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
 
   const retryAt = (idx: number) => {
     for (let j = idx - 1; j >= 0; j--) {
-      if (messages[j].role === 'user') { void send(messages[j].content); return; }
+      if (messages[j].role === 'user') {
+        const prompt = messages[j].content;
+        // 직전 오류 말풍선을 제거하고 기존 사용자 메시지로 재시도 (중복 전송 방지)
+        if (idx === messages.length - 1) {
+          trimMessages(j + 1);
+          void send(prompt, { skipPushUser: true });
+        } else {
+          void send(prompt);
+        }
+        return;
+      }
     }
   };
 
@@ -203,7 +231,7 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
           <button
             type="button"
             className={`ghost small ${exOpen ? 'open' : ''}`}
-            onClick={() => setExOpen((o) => !o)}
+            onClick={toggleExamples}
             data-tip={exOpen ? undefined : t('tip.examples')}
             aria-label={t('chat.examples')}
             aria-haspopup="menu"
@@ -211,8 +239,8 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
           >
             <Icon name="examples" size={13} /><span>{t('chat.examples')}</span>
           </button>
-          {exOpen && (
-            <div className="menu ex-menu" role="menu">
+          {exPos && (
+            <div className="menu ex-menu" style={{ left: exPos.left, top: exPos.top }} role="menu">
               {examples.map((ex, i) => (
                 <button key={ex.title} role="menuitem" onClick={() => loadExample(i)}>
                   <div className="ex-item">

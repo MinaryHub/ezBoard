@@ -7,9 +7,10 @@ import Icon from './Icon';
 
 export default function ProjectsModal({ onClose }: { onClose: () => void }) {
   const project = useStore((s) => s.project);
-  const { loadProject, notify } = useStore.getState();
+  const { loadProject, markSaved, notify } = useStore.getState();
   const t = useT();
   const [items, setItems] = useState<SavedProjectEntry[]>(() => listSavedProjects());
+  const [confirmId, setConfirmId] = useState<string | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -17,9 +18,16 @@ export default function ProjectsModal({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  useEffect(() => {
+    if (!confirmId) return;
+    const id = setTimeout(() => setConfirmId(null), 3500);
+    return () => clearTimeout(id);
+  }, [confirmId]);
+
   const saveCurrent = (forceNew: boolean) => {
     const existing = !forceNew ? items.find((x) => x.name === project.name) : undefined;
     saveProjectToLibrary(project, { id: existing?.id, forceNew });
+    markSaved();
     setItems(listSavedProjects());
     notify(t('toast.libSaved', { name: project.name }));
   };
@@ -31,6 +39,11 @@ export default function ProjectsModal({ onClose }: { onClose: () => void }) {
   };
 
   const removeEntry = (id: string) => {
+    if (confirmId !== id) {
+      setConfirmId(id);
+      return;
+    }
+    setConfirmId(null);
     setItems(deleteProjectFromLibrary(id));
   };
 
@@ -64,8 +77,15 @@ export default function ProjectsModal({ onClose }: { onClose: () => void }) {
                   <b>{e.name}</b>
                   <span>{t('lib.meta', { parts: e.partsCount, w: e.board.width, h: e.board.height })} · {fmtDate(e.updatedAt)}</span>
                 </button>
-                <button type="button" className="ghost small danger" onClick={() => removeEntry(e.id)} aria-label={t('lib.delete')} data-tip={t('lib.delete')}>
+                <button
+                  type="button"
+                  className={confirmId === e.id ? 'small danger lib-confirm' : 'ghost small danger'}
+                  onClick={() => removeEntry(e.id)}
+                  aria-label={confirmId === e.id ? t('lib.confirmDelete') : t('lib.delete')}
+                  data-tip={confirmId === e.id ? undefined : t('lib.delete')}
+                >
                   <Icon name="trash" size={14} />
+                  {confirmId === e.id && <span>{t('lib.confirmDelete')}</span>}
                 </button>
               </div>
             ))}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 /**
  * 초보자용 설명 풍선. data-tip 속성이 있는 요소에 마우스를 잠시 올리면 설명이 나타난다.
@@ -6,11 +6,13 @@ import { useEffect, useRef, useState } from 'react';
  */
 export default function Tooltip() {
   const [tip, setTip] = useState<{ text: string; x: number; y: number; below: boolean } | null>(null);
+  const [clampedLeft, setClampedLeft] = useState<number | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const current = useRef<Element | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const hide = () => { clearTimeout(timer.current); current.current = null; setTip(null); };
+    const hide = () => { clearTimeout(timer.current); current.current = null; setTip(null); setClampedLeft(null); };
     const schedule = (el: Element, delay: number) => {
       current.current = el;
       timer.current = setTimeout(() => {
@@ -18,6 +20,7 @@ export default function Tooltip() {
         if (!text || !document.body.contains(el)) return;
         const r = el.getBoundingClientRect();
         const below = r.top < 120;
+        setClampedLeft(null);
         setTip({ text, x: r.left + r.width / 2, y: below ? r.bottom + 8 : r.top - 8, below });
       }, delay);
     };
@@ -61,11 +64,19 @@ export default function Tooltip() {
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (!tip || !tipRef.current) return;
+    const w = tipRef.current.offsetWidth;
+    const next = Math.max(8, Math.min(window.innerWidth - w - 8, Math.round(tip.x - w / 2)));
+    setClampedLeft(next);
+  }, [tip]);
+
   if (!tip) return null;
-  const estWidth = Math.min(280, Math.max(96, tip.text.length * 9 + 24));
-  const left = Math.max(8, Math.min(window.innerWidth - estWidth - 8, tip.x - estWidth / 2));
+  const fallbackW = Math.min(280, Math.max(96, tip.text.length * 8 + 24));
+  const left = clampedLeft ?? Math.max(8, Math.min(window.innerWidth - fallbackW - 8, tip.x - fallbackW / 2));
   return (
     <div
+      ref={tipRef}
       className={`tooltip ${tip.below ? 'below' : 'above'}`}
       role="tooltip"
       style={{ left, top: tip.y, maxWidth: 280 }}
