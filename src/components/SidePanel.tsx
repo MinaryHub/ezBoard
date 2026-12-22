@@ -9,6 +9,7 @@ import { exportTrueScaleSvg, printTrueScale } from '../lib/exportImage';
 import { saveFile } from '../lib/platform';
 import { t as tt, useLang, useT, type TKey } from '../i18n';
 import Icon, { type IconName } from './Icon';
+import { PartThumb } from './PartThumb';
 
 export type Tab = 'part' | 'add' | 'nets' | 'check' | 'order';
 const TABS: Tab[] = ['part', 'add', 'nets', 'check', 'order'];
@@ -66,7 +67,7 @@ export default function SidePanel({
       </nav>
       <div className="side-main">
         <div className="area-head"><div className="area-title"><Icon name={TAB_ICON[tab]} size={14} />{t(`tab.${tab}` as TKey)}</div></div>
-        <div className="side-body">
+        <div className="side-body" key={tab}>
           {tab === 'part' && <PartTab />}
           {tab === 'add' && <AddTab />}
           {tab === 'nets' && <NetsTab />}
@@ -210,6 +211,9 @@ function PartTab() {
             <Icon name="close" size={14} />
           </button>
         </div>
+      </div>
+      <div className="insp-thumb-wrap">
+        <PartThumb type={part.type} value={valDraft} className="insp-thumb" />
       </div>
       <p className="desc">{def ? partDesc(def) : ''}</p>
       {part.note && <p className="note">📝 {part.note}</p>}
@@ -368,6 +372,7 @@ function AddTab() {
                   notify(t('toast.added', { ref }));
                 }}
               >
+                <PartThumb type={d.type} value={partDefaultValue(d)} />
                 <b>{partName(d)}</b>
                 <span>{partDefaultValue(d)}</span>
               </button>
