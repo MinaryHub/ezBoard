@@ -1031,7 +1031,9 @@ test('v1.11 power, audio, and XIAO circuits: TP4056 + Boost + LM386 + Audio Jack
   assert.deepEqual(errors(r4.project).map((e) => e.message), []);
 });
 
-test('full catalog (190 parts): unique types, complete ko/en i18n, valid symbols, and real-world analog/digital/MCU routing', () => {
+import { hasDedicatedThumb } from '../src/lib/partThumbData';
+
+test('full catalog (190 parts): unique types, complete ko/en i18n, valid symbols, real-world thumbnails, and routing', () => {
   assert.ok(LIBRARY_LIST.length >= 190, `expected >= 190 parts, got ${LIBRARY_LIST.length}`);
   const seenTypes = new Set<string>();
   const prevLang = getLang();
@@ -1048,6 +1050,7 @@ test('full catalog (190 parts): unique types, complete ko/en i18n, valid symbols
       assert.ok(partPinHelp(def).length > 0 && !/[가-힣]/.test(partPinHelp(def)), `untranslated en pinHelp for ${def.type}`);
       const sym = symbolFor(def.type);
       assert.ok(sym.pins.length > 0, `missing schematic symbol pins for ${def.type}`);
+      assert.ok(hasDedicatedThumb(def.type), `missing dedicated real-world thumbnail for ${def.type}`);
     }
   } finally {
     useLang.getState().setLang(prevLang);
