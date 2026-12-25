@@ -60,10 +60,18 @@ export interface Project {
   holes?: boolean;
 }
 
+export interface AiCircuitSnapshot {
+  name?: string;
+  board?: Board;
+  parts: { ref: string; type: string; value?: string; note?: string }[];
+  nets: Net[];
+}
+
 export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   circuitApplied?: boolean;
+  circuit?: AiCircuitSnapshot;
   error?: boolean;
 }
 

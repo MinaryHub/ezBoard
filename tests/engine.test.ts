@@ -1114,6 +1114,68 @@ test('full catalog (190 parts): unique types, complete ko/en i18n, valid symbols
   assert.deepEqual(errors(aud.project).map((e) => e.message), []);
 });
 
+import { stripStreamingCircuitBlock } from '../src/lib/ai';
+
+test('AI chat usability: stripStreamingCircuitBlock, rich renderMarkdown tables/part-refs/nets, and circuit snapshot persistence', () => {
+  // 스트리밍 중 미완성 JSON 회로 블록은 숨기고 진행 상태 반환
+  const partialJson = stripStreamingCircuitBlock('LED 회로를 설계했습니다.\n\n```json\n{"name":"Test","parts":[{"ref":"R1"');
+  assert.equal(partialJson.display, 'LED 회로를 설계했습니다.');
+  assert.equal(partialJson.buildingCircuit, true);
+
+  // 완성된 JSON 회로 블록도 스트리밍 프리뷰에서 제거
+  const closedJson = stripStreamingCircuitBlock('설명 앞부분\n```json\n{"parts":[],"nets":[]}\n```\n설명 뒷부분');
+  assert.equal(closedJson.display, '설명 앞부분\n\n설명 뒷부분');
+  assert.equal(closedJson.buildingCircuit, true);
+
+  // 일반 C++/Python 코드 블록은 스트리밍 중에도 그대로 노출
+  const cppStream = stripStreamingCircuitBlock('예제 코드:\n```cpp\nvoid setup() {\n  pinMode(13, OUTPUT);');
+  assert.equal(cppStream.buildingCircuit, false);
+  assert.ok(cppStream.display.includes('pinMode(13, OUTPUT);'));
+
+  // 확장 마크다운: 표, 인용, 기울임, 안전한 링크, 부품/넷 클릭 칩
+  const rich = renderMarkdown(
+    [
+      'R1 저항과 **U1.VCC** 그리고 `SDA` 라인을 확인하세요. *주의* [데이터시트](https://example.com/ds)',
+      '> 전원 극성을 꼭 확인하세요.',
+      '',
+      '| 부품 | 값 | 비고 |',
+      '| --- | --- | --- |',
+      '| R1 | 330Ω | LED 제한 |',
+      '| `GND` | 0V | 공통 접지 |',
+      '',
+      '```cpp',
+      '// 코드 내부 R1과 SDA는 버튼이 되면 안 됨',
+      'int x = 1;',
+      '```',
+    ].join('\n'),
+    {
+      partRefs: new Set(['R1', 'U1']),
+      netNames: new Set(['SDA', 'GND']),
+      copyLabel: '복사',
+    },
+  );
+  assert.ok(rich.includes('data-part-ref="R1"'), 'expected clickable R1 chip');
+  assert.ok(rich.includes('data-part-ref="U1"'), 'expected clickable U1.VCC chip');
+  assert.ok(rich.includes('data-net-name="SDA"'), 'expected clickable SDA net chip');
+  assert.ok(rich.includes('data-net-name="GND"'), 'expected clickable GND chip in table');
+  assert.ok(rich.includes('<table class="md-table">'), 'expected GFM table');
+  assert.ok(rich.includes('<blockquote>'), 'expected blockquote');
+  assert.ok(rich.includes('<em>주의</em>'), 'expected italic');
+  assert.ok(rich.includes('href="https://example.com/ds"'), 'expected safe https link');
+  assert.ok(rich.includes('>복사</button>'), 'expected localized copy button');
+  assert.ok(rich.includes('<pre>// 코드 내부 R1과 SDA는 버튼이 되면 안 됨'), 'code block must remain plain escaped text');
+
+  // ChatMessage 회로 스냅샷 저장 검증
+  useStore.getState().clearChat();
+  const snap = EXAMPLES[0].circuit;
+  useStore.getState().pushMessage({ role: 'assistant', content: 'ok', circuitApplied: true, circuit: snap });
+  const saved = useStore.getState().messages[0];
+  assert.equal(saved.circuitApplied, true);
+  assert.deepEqual(saved.circuit?.parts.length, snap.parts.length);
+  useStore.getState().clearChat();
+});
+
+
 
 
 

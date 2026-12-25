@@ -64,6 +64,9 @@ const P: Record<string, string> = {
   alignBottom: 'M4 20h16M7 4v12h3V4zM14 8v8h3V8z',
   distributeX: 'M4 4v16M20 4v16M10 7h4v10h-4z',
   distributeY: 'M4 4h16M4 20h16M7 10h10v4H7z',
+  pencil: 'M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z',
+  arrowDown: 'M12 5v14M6 13l6 6 6-6',
+  at: 'M16 12a4 4 0 11-8 0 4 4 0 018 0zm0 0v1.5a2.5 2.5 0 005 0V12a9 9 0 10-5.5 8.3',
 };
 
 export type IconName = keyof typeof P;

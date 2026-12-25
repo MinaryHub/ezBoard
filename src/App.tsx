@@ -221,6 +221,13 @@ export default function App() {
         saveProject();
         return;
       }
+      if (key === '/' || key === 'k') {
+        e.preventDefault();
+        setChatOpen(true);
+        setPane('chat');
+        requestAnimationFrame(() => document.getElementById('ezboard-chat-input')?.focus());
+        return;
+      }
       if (document.querySelector('.modal-bg')) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -579,6 +586,7 @@ export default function App() {
                 <kbd>F / 0</kbd><span>{t('keys.fit')}</span>
                 <kbd>Ctrl+Z / Y</kbd><span>{t('keys.undo')}</span>
                 <kbd>Ctrl+S</kbd><span>{t('keys.save')}</span>
+                <kbd>Ctrl+/</kbd><span>{t('keys.chat')}</span>
                 <kbd>Alt+Click</kbd><span>{t('keys.altPin')}</span>
                 <kbd>Esc</kbd><span>{t('keys.esc')}</span>
               </div>
