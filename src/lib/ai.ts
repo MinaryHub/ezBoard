@@ -1,6 +1,6 @@
 // Claude / Gemini / GPT 대화형 회로 설계. 브라우저에서 각 API를 직접 호출하거나,
 // 데스크톱 앱에서는 로그인한 계정(공식 CLI: claude / codex / gemini)으로 부른다.
-import type { AiSettings, ChatMessage, Net, Part, Project, Provider } from '../types';
+import type { AiCircuitSnapshot, AiSettings, ChatMessage, Net, Part, Project, Provider } from '../types';
 import { LIBRARY, librarySummary } from './library';
 import { getLang, t } from '../i18n';
 
@@ -67,20 +67,21 @@ async function callAccount(settings: AiSettings, system: string, history: ChatMe
   }
 }
 
-export interface AiCircuit {
-  name?: string;
-  board?: { width: number; height: number };
-  parts: { ref: string; type: string; value?: string; note?: string }[];
-  nets: Net[];
-}
+export type AiCircuit = AiCircuitSnapshot;
 
-function systemPrompt(project: Project): string {
+function systemPrompt(project: Project, selectedRefs?: string[]): string {
   const current = {
     name: project.name,
     board: project.board,
     parts: project.parts.map((p) => ({ ref: p.ref, type: p.type, value: p.value, note: p.note })),
     nets: project.nets,
   };
+  const selectedParts = selectedRefs?.length
+    ? project.parts.filter((p) => selectedRefs.includes(p.ref))
+    : [];
+  const selectedSection = selectedParts.length
+    ? `\n\n## 사용자가 현재 선택한 부품\n${selectedParts.map((p) => `- ${p.ref}: ${p.type} (${p.value})`).join('\n')}\n(사용자가 "이 부품", "선택한 부품", "이거"라고 지칭하면 위 부품을 뜻합니다.)`
+    : '';
   return `당신은 "ezBoard"의 회로 설계 도우미입니다. 사용자는 전자회로를 처음 해보는 초보자일 수 있습니다.
 
 ## 대화 방식
@@ -111,7 +112,7 @@ ${getLang() === 'en' ? '- IMPORTANT: The user interface is in English. Always re
 ${librarySummary()}
 
 ## 현재 회로
-${project.parts.length ? JSON.stringify(current) : '(비어 있음)'}`;
+${project.parts.length ? JSON.stringify(current) : '(비어 있음)'}${selectedSection}`;
 }
 
 /** Claude/Gemini 규격에 맞게 user로 시작하고 같은 역할이 연속되지 않도록 병합 */
@@ -160,7 +161,42 @@ function withTimeout(signal?: AbortSignal, ms = 180_000): { signal: AbortSignal;
   };
 }
 
-async function callProvider(settings: AiSettings, system: string, messages: ChatMessage[], userSignal?: AbortSignal): Promise<string> {
+async function consumeSse(res: Response, onEventData: (data: string) => void): Promise<void> {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() ?? '';
+      for (const rawLine of lines) {
+        const line = rawLine.replace(/\r$/, '');
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        onEventData(data);
+      }
+    }
+    const tail = (buf + decoder.decode()).replace(/\r$/, '');
+    if (tail.startsWith('data:')) {
+      const data = tail.slice(5).trim();
+      if (data && data !== '[DONE]') onEventData(data);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function callProvider(
+  settings: AiSettings,
+  system: string,
+  messages: ChatMessage[],
+  userSignal?: AbortSignal,
+  onDelta?: (partialRaw: string) => void,
+): Promise<string> {
   const { provider } = settings;
   const history = normalizeHistory(messages);
   if (usesAccount(settings)) return callAccount(settings, system, history, userSignal);
@@ -169,6 +205,7 @@ async function callProvider(settings: AiSettings, system: string, messages: Chat
   if (!key) throw new Error(t('err.noKey', { provider: PROVIDERS[provider].label }));
 
   const { signal, cleanup } = withTimeout(userSignal);
+  const wantStream = !!onDelta;
   try {
     if (provider === 'claude') {
       const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -179,9 +216,28 @@ async function callProvider(settings: AiSettings, system: string, messages: Chat
           'anthropic-version': '2023-06-01',
           'anthropic-dangerous-direct-browser-access': 'true',
         },
-        body: JSON.stringify({ model, max_tokens: 16000, system, messages: history.map((m) => ({ role: m.role, content: m.content })) }),
+        body: JSON.stringify({
+          model,
+          max_tokens: 16000,
+          system,
+          stream: wantStream || undefined,
+          messages: history.map((m) => ({ role: m.role, content: m.content })),
+        }),
         signal,
       });
+      if (wantStream && res.ok && res.body) {
+        let acc = '';
+        await consumeSse(res, (data) => {
+          let ev: { type?: string; delta?: { text?: string }; error?: { message?: string } };
+          try { ev = JSON.parse(data); } catch { return; }
+          if (ev.type === 'error') throw new Error(ev.error?.message || 'Claude stream error');
+          if (ev.type === 'content_block_delta' && typeof ev.delta?.text === 'string') {
+            acc += ev.delta.text;
+            onDelta(acc);
+          }
+        });
+        return acc;
+      }
       const data = await readJsonSafe(res, 'Claude error');
       const content = Array.isArray(data.content) ? data.content : [];
       return content.filter((c: { type?: string }) => c.type === 'text').map((c: { text?: string }) => c.text ?? '').join('');
@@ -191,15 +247,34 @@ async function callProvider(settings: AiSettings, system: string, messages: Chat
       const res = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, ...history.map((m) => ({ role: m.role, content: m.content }))] }),
+        body: JSON.stringify({
+          model,
+          stream: wantStream || undefined,
+          messages: [{ role: 'system', content: system }, ...history.map((m) => ({ role: m.role, content: m.content }))],
+        }),
         signal,
       });
+      if (wantStream && res.ok && res.body) {
+        let acc = '';
+        await consumeSse(res, (data) => {
+          let ev: { choices?: { delta?: { content?: string } }[]; error?: { message?: string } };
+          try { ev = JSON.parse(data); } catch { return; }
+          if (ev.error?.message) throw new Error(ev.error.message);
+          const chunk = ev.choices?.[0]?.delta?.content;
+          if (typeof chunk === 'string' && chunk) {
+            acc += chunk;
+            onDelta(acc);
+          }
+        });
+        return acc;
+      }
       const data = await readJsonSafe(res, 'OpenAI error');
       const choices = Array.isArray(data.choices) ? data.choices : [];
       return (choices[0] as { message?: { content?: string } } | undefined)?.message?.content ?? '';
     }
 
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    const endpoint = wantStream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${endpoint}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
@@ -208,6 +283,21 @@ async function callProvider(settings: AiSettings, system: string, messages: Chat
       }),
       signal,
     });
+    if (wantStream && res.ok && res.body) {
+      let acc = '';
+      await consumeSse(res, (data) => {
+        let ev: { candidates?: { content?: { parts?: { text?: string }[] } }[]; error?: { message?: string } };
+        try { ev = JSON.parse(data); } catch { return; }
+        if (ev.error?.message) throw new Error(ev.error.message);
+        const parts = ev.candidates?.[0]?.content?.parts ?? [];
+        const chunk = parts.map((p) => p.text ?? '').join('');
+        if (chunk) {
+          acc += chunk;
+          onDelta(acc);
+        }
+      });
+      return acc;
+    }
     const data = await readJsonSafe(res, 'Gemini error');
     const cands = Array.isArray(data.candidates) ? data.candidates : [];
     const parts = ((cands[0] as { content?: { parts?: { text?: string }[] } } | undefined)?.content?.parts) ?? [];
@@ -306,8 +396,57 @@ export function extractCircuit(text: string): { display: string; circuit?: AiCir
   }
 }
 
-export async function askAi(settings: AiSettings, project: Project, messages: ChatMessage[], signal?: AbortSignal) {
-  const text = await callProvider(settings, systemPrompt(project), messages, signal);
+export function stripStreamingCircuitBlock(text: string): { display: string; buildingCircuit: boolean } {
+  let out = '';
+  let pos = 0;
+  let buildingCircuit = false;
+  while (pos < text.length) {
+    const open = text.indexOf('```', pos);
+    if (open < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    out += text.slice(pos, open);
+    const langEnd = text.indexOf('\n', open + 3);
+    const header = (langEnd < 0 ? text.slice(open + 3) : text.slice(open + 3, langEnd)).trim();
+    const close = text.indexOf('```', open + 3);
+    if (close < 0) {
+      // 닫히지 않은 코드 블록: JSON 회로 블록이면 숨기고 진행 상태 표시 (cpp/python 등은 실시간 표시)
+      const body = langEnd < 0 ? '' : text.slice(langEnd + 1);
+      const isJsonFence = /^json$/i.test(header)
+        || (header === '' && /(?:\{|"name"|"board"|"parts")/.test(body));
+      const isPartialJsonLang = header.length > 0 && 'json'.startsWith(header.toLowerCase()) && langEnd < 0;
+      if (isJsonFence || isPartialJsonLang) {
+        buildingCircuit = true;
+        break;
+      }
+      out += text.slice(open);
+      break;
+    }
+    const body = langEnd >= 0 && langEnd < close ? text.slice(langEnd + 1, close) : text.slice(open + 3, close);
+    if ((/^json$/i.test(header) || header === '') && body.includes('"parts"')) {
+      buildingCircuit = true;
+    } else {
+      out += text.slice(open, close + 3);
+    }
+    pos = close + 3;
+  }
+  return { display: out.trim(), buildingCircuit };
+}
+
+export interface AskAiOptions {
+  selectedRefs?: string[];
+  onDelta?: (partialRaw: string) => void;
+}
+
+export async function askAi(
+  settings: AiSettings,
+  project: Project,
+  messages: ChatMessage[],
+  signal?: AbortSignal,
+  opts?: AskAiOptions,
+) {
+  const text = await callProvider(settings, systemPrompt(project, opts?.selectedRefs), messages, signal, opts?.onDelta);
   return { ...extractCircuit(text), raw: text };
 }
 
