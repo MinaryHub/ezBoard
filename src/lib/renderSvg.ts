@@ -2,7 +2,7 @@
 import type { Project } from '../types';
 import { getDef, placedPads, resolvePin, rotatePoint } from './library';
 import { textStrokes } from './font';
-import { partPinSilkLabels, refLabelPosForPart } from './gerber';
+import { customSilkTextStrokes, partPinSilkLabels, refLabelPosForPart } from './gerber';
 import { HOLE_D, HOLE_KEEP, POUR_CLEAR, POUR_EDGE, SPOKE_W, keepoutRects, mountingHoles, pourNet, thermalSpokes } from './features';
 import { VIA_D, VIA_DRILL } from './router';
 import { absPins, labelPlacement, layoutSchematic, routeSchematic } from './schematic';
@@ -81,6 +81,10 @@ export function renderTrueScaleSvg(project: Project): string {
     for (const pl of partPinSilkLabels(part, project.board)) {
       out.push(strokePolylines(textStrokes(pl.text, pl.x, pl.y, pl.h), '#333', 0.14));
     }
+  }
+  for (const item of project.texts ?? []) {
+    if ((item.layer ?? 'top') !== 'top') continue;
+    out.push(strokePolylines(customSilkTextStrokes(item), '#111', 0.18));
   }
 
   // 패드 외곽 + 드릴 구멍 + 중심 십자선
@@ -220,6 +224,17 @@ export function renderPcbSvg(project: Project, opts?: { mode?: 'edit' | 'real'; 
       for (const pl of partPinSilkLabels(part, project.board)) {
         out.push(strokePolylines(textStrokes(pl.text, pl.x, pl.y, pl.h), colors.silk, 0.13));
       }
+    }
+    for (const item of project.texts ?? []) {
+      if ((item.layer ?? 'top') !== 'top') continue;
+      out.push(strokePolylines(customSilkTextStrokes(item), colors.silk, 0.15));
+    }
+  }
+  if (!real || back) {
+    const botCol = real ? colors.silk : '#93c5fd';
+    for (const item of project.texts ?? []) {
+      if (item.layer !== 'bottom') continue;
+      out.push(strokePolylines(customSilkTextStrokes(item), botCol, 0.15));
     }
   }
 

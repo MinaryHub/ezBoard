@@ -61,14 +61,20 @@ function PowerSymbol({ kind, net, x, y, dir, color, title }: { kind: string; net
 export default function SchematicCanvas() {
   const project = useStore((s) => s.project);
   const selected = useStore((s) => s.selected);
+  const selectedRefs = useStore((s) => s.selectedRefs);
   const hoverNet = useStore((s) => s.highlightNet);
-  const { select, setHighlightNet, moveSchPart, nudgeSchPart, rotateSchPart, duplicatePart, deletePart, connectSchPins, disconnectSchPin } = useStore.getState();
+  const {
+    select, toggleSelect, setSelection, setHighlightNet, moveSchPart, moveSchParts,
+    nudgeSchParts, rotateSchPart, duplicatePart, deleteParts, connectSchPins, disconnectSchPin,
+  } = useStore.getState();
   const svgRef = useRef<SVGSVGElement>(null);
   const tr = useT();
   const [vb, setVb] = useState({ x: -40, y: -30, w: 80, h: 60 });
   const [baseW, setBaseW] = useState(80);
   const [drag, setDrag] = useState<
     | { kind: 'part'; ref: string; dx: number; dy: number; pos: SchPos }
+    | { kind: 'parts'; anchorRef: string; sx: number; sy: number; dx: number; dy: number; origins: Record<string, SchPos> }
+    | { kind: 'marquee'; x1: number; y1: number; x2: number; y2: number; additive: boolean }
     | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
     | { kind: 'wire'; from: AbsPin; x: number; y: number; sx: number; sy: number }
     | null
@@ -79,8 +85,19 @@ export default function SchematicCanvas() {
   vbRef.current = vb;
   const animRef = useRef<number>(0);
 
+  const selectedSet = useMemo(() => new Set(selectedRefs.length ? selectedRefs : (selected ? [selected] : [])), [selectedRefs, selected]);
   const basePos = useMemo(() => layoutSchematic(project.parts, project.nets, project.sch ?? {}), [project.parts, project.nets, project.sch]);
-  const pos = useMemo(() => (drag?.kind === 'part' ? { ...basePos, [drag.ref]: drag.pos } : basePos), [basePos, drag]);
+  const pos = useMemo(() => {
+    if (drag?.kind === 'part') return { ...basePos, [drag.ref]: drag.pos };
+    if (drag?.kind === 'parts') {
+      const next = { ...basePos };
+      for (const [ref, orig] of Object.entries(drag.origins)) {
+        next[ref] = { ...orig, x: orig.x + drag.dx, y: orig.y + drag.dy };
+      }
+      return next;
+    }
+    return basePos;
+  }, [basePos, drag]);
   const route = useMemo(() => routeSchematic(project.parts, project.nets, pos), [project.parts, project.nets, pos]);
 
   const cancelAnim = useCallback(() => {
@@ -166,6 +183,10 @@ export default function SchematicCanvas() {
       if (!el || el.getBoundingClientRect().width < 10) return;
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        if (project.parts.length) { e.preventDefault(); setSelection(project.parts.map((p) => p.ref)); }
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
         if (selected) { e.preventDefault(); duplicatePart(selected); }
         return;
@@ -175,18 +196,19 @@ export default function SchematicCanvas() {
       if (e.key === 'f' || e.key === 'F' || e.key === '0') { fit(); return; }
       if (e.key === '=' || e.key === '+') { zoomBy(0.8); return; }
       if (e.key === '-') { zoomBy(1.25); return; }
-      if (!selected) return;
+      const refs = selectedRefs.length ? selectedRefs : (selected ? [selected] : []);
+      if (!refs.length) return;
       const step = e.shiftKey ? 4 : 1;
-      if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeSchPart(selected, -step, 0); return; }
-      if (e.key === 'ArrowRight') { e.preventDefault(); nudgeSchPart(selected, step, 0); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); nudgeSchPart(selected, 0, -step); return; }
-      if (e.key === 'ArrowDown') { e.preventDefault(); nudgeSchPart(selected, 0, step); return; }
-      if (e.key === 'r' || e.key === 'R') rotateSchPart(selected);
-      if (e.key === 'Delete' || e.key === 'Backspace') deletePart(selected);
+      if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeSchParts(refs, -step, 0); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); nudgeSchParts(refs, step, 0); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); nudgeSchParts(refs, 0, -step); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); nudgeSchParts(refs, 0, step); return; }
+      if ((e.key === 'r' || e.key === 'R') && refs.length === 1) rotateSchPart(refs[0]);
+      if (e.key === 'Delete' || e.key === 'Backspace') deleteParts(refs);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selected, rotateSchPart, duplicatePart, deletePart, nudgeSchPart, select, fit, zoomBy]);
+  }, [selected, selectedRefs, project.parts, rotateSchPart, duplicatePart, deleteParts, nudgeSchParts, select, setSelection, fit, zoomBy]);
 
   const toSvg = (e: { clientX: number; clientY: number }) => {
     const el = svgRef.current;
@@ -213,6 +235,11 @@ export default function SchematicCanvas() {
 
   const onPointerMove = (e: React.PointerEvent) => {
     if (!drag) return;
+    if (drag.kind === 'marquee') {
+      const p = toSvg(e);
+      setDrag({ ...drag, x2: p.x, y2: p.y });
+      return;
+    }
     if (drag.kind === 'wire') {
       const p = toSvg(e);
       setDrag({ ...drag, x: p.x, y: p.y });
@@ -222,6 +249,11 @@ export default function SchematicCanvas() {
       const r = svgRef.current!.getBoundingClientRect();
       const scale = Math.max(vb.w / Math.max(1, r.width), vb.h / Math.max(1, r.height));
       setVb((v) => ({ ...v, x: drag.vx - (e.clientX - drag.sx) * scale, y: drag.vy - (e.clientY - drag.sy) * scale }));
+    } else if (drag.kind === 'parts') {
+      const p = toSvg(e);
+      const ndx = Math.round(p.x - drag.sx);
+      const ndy = Math.round(p.y - drag.sy);
+      if (ndx !== drag.dx || ndy !== drag.dy) setDrag({ ...drag, dx: ndx, dy: ndy });
     } else {
       const p = toSvg(e);
       const x = Math.round(p.x - drag.dx), y = Math.round(p.y - drag.dy);
@@ -229,11 +261,31 @@ export default function SchematicCanvas() {
     }
   };
   const onPointerUp = (e: React.PointerEvent) => {
-    if (drag?.kind === 'wire') {
+    if (drag?.kind === 'marquee') {
+      const x1 = Math.min(drag.x1, drag.x2), x2 = Math.max(drag.x1, drag.x2);
+      const y1 = Math.min(drag.y1, drag.y2), y2 = Math.max(drag.y1, drag.y2);
+      const hit = project.parts
+        .filter((part) => {
+          const sp = basePos[part.ref];
+          if (!sp) return false;
+          const b = absBody(part, sp);
+          return b.x2 >= x1 && b.x1 <= x2 && b.y2 >= y1 && b.y1 <= y2;
+        })
+        .map((p) => p.ref);
+      setSelection(drag.additive ? [...selectedRefs, ...hit] : hit);
+    } else if (drag?.kind === 'wire') {
       const target = pinAt(drag.x, drag.y, drag.from);
       if (target) connectSchPins({ ref: drag.from.ref, name: drag.from.name }, { ref: target.ref, name: target.name });
       // 끌지 않고 눌렀다 떼면(탭) 핀 메뉴 — 터치 화면에서 연결 끊기
       else if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < TAP_PX) setMenu({ x: e.clientX, y: e.clientY, pin: drag.from });
+    } else if (drag?.kind === 'parts') {
+      if (drag.dx !== 0 || drag.dy !== 0) {
+        const positions: Record<string, { x: number; y: number }> = {};
+        for (const [ref, orig] of Object.entries(drag.origins)) {
+          positions[ref] = { x: orig.x + drag.dx, y: orig.y + drag.dy };
+        }
+        moveSchParts(positions, basePos);
+      }
     } else if (drag?.kind === 'part') {
       const orig = basePos[drag.ref];
       if (orig && (orig.x !== drag.pos.x || orig.y !== drag.pos.y)) moveSchPart(drag.ref, drag.pos.x, drag.pos.y, basePos);
@@ -262,6 +314,7 @@ export default function SchematicCanvas() {
   const netColor = (net?: string) => (hoverNet && net === hoverNet ? HILITE : WIRE);
   const connectedPins = useMemo(() => new Set(route.pins.filter((p) => p.net).map((p) => `${p.ref}.${p.name}`)), [route.pins]);
   const wireStrings = useMemo(() => route.wires.map((w) => w.points.map((p) => p.join(',')).join(' ')), [route.wires]);
+  const selectedPart = selectedSet.size === 1 && selected ? project.parts.find((p) => p.ref === selected) : undefined;
 
   return (
     <>
@@ -275,8 +328,13 @@ export default function SchematicCanvas() {
         if (e.button !== 0 && e.button !== 1) return;
         cancelAnim();
         e.currentTarget.setPointerCapture?.(e.pointerId);
-        setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, vx: vb.x, vy: vb.y });
         setMenu(null);
+        if (e.button === 0 && e.shiftKey) {
+          const p = toSvg(e);
+          setDrag({ kind: 'marquee', x1: p.x, y1: p.y, x2: p.x, y2: p.y, additive: selectedSet.size > 0 });
+          return;
+        }
+        setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, vx: vb.x, vy: vb.y });
       }}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -331,7 +389,7 @@ export default function SchematicCanvas() {
         const normRot = ((p.rot % 360) + 360) % 360;
         const sym = symbolFor(part.type);
         const body = absBody(part, p);
-        const isSel = part.ref === selected;
+        const isSel = selectedSet.has(part.ref);
         const color = isSel ? SEL : INK;
         const lab = labelPlacement(part, p);
         return (
@@ -341,8 +399,23 @@ export default function SchematicCanvas() {
             onPointerDown={(e) => {
               e.stopPropagation();
               if (e.button !== 0) return;
-              e.currentTarget.setPointerCapture?.(e.pointerId);
+              if (e.shiftKey) {
+                toggleSelect(part.ref);
+                return;
+              }
               const s = toSvg(e);
+              if (selectedSet.size > 1 && selectedSet.has(part.ref)) {
+                const origins: Record<string, SchPos> = {};
+                for (const pt of project.parts) {
+                  if (selectedSet.has(pt.ref) && basePos[pt.ref]) origins[pt.ref] = basePos[pt.ref];
+                }
+                if (Object.keys(origins).length) {
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  setDrag({ kind: 'parts', anchorRef: part.ref, sx: s.x, sy: s.y, dx: 0, dy: 0, origins });
+                  return;
+                }
+              }
+              e.currentTarget.setPointerCapture?.(e.pointerId);
               select(part.ref);
               setDrag({ kind: 'part', ref: part.ref, dx: s.x - p.x, dy: s.y - p.y, pos: p });
             }}
@@ -391,6 +464,21 @@ export default function SchematicCanvas() {
           </g>
         );
       })}
+
+      {/* 다중 선택 드래그 박스 (Shift+드래그) */}
+      {drag?.kind === 'marquee' && (
+        <rect
+          x={Math.min(drag.x1, drag.x2)}
+          y={Math.min(drag.y1, drag.y2)}
+          width={Math.abs(drag.x2 - drag.x1)}
+          height={Math.abs(drag.y2 - drag.y1)}
+          fill="rgba(196, 106, 0, 0.1)"
+          stroke={SEL}
+          strokeWidth={Math.max(0.12, vb.w * 0.0022)}
+          strokeDasharray="0.7 0.4"
+          pointerEvents="none"
+        />
+      )}
 
       {/* 핀 끝: 끌어서 다른 핀에 놓으면 연결, Alt+클릭으로 끊기 */}
       {route.pins.map((p) => {
@@ -441,10 +529,13 @@ export default function SchematicCanvas() {
       onZoomIn={() => zoomBy(0.8)}
       onZoomOut={() => zoomBy(1.25)}
       onFit={fit}
-      selectedPart={selected ? project.parts.find((p) => p.ref === selected) : undefined}
-      onRotate={selected ? () => rotateSchPart(selected) : undefined}
-      onDuplicate={selected ? () => duplicatePart(selected) : undefined}
-      onDelete={selected ? () => deletePart(selected) : undefined}
+      selectedPart={selectedPart}
+      selectedCount={selectedSet.size}
+      onDeleteAll={selectedSet.size > 1 ? () => deleteParts([...selectedSet]) : undefined}
+      onClearSel={selectedSet.size > 1 ? () => select(null) : undefined}
+      onRotate={selectedPart ? () => rotateSchPart(selectedPart.ref) : undefined}
+      onDuplicate={selectedPart ? () => duplicatePart(selectedPart.ref) : undefined}
+      onDelete={selectedPart ? () => deleteParts([selectedPart.ref]) : undefined}
     />
     {menu && (
       <PinMenu

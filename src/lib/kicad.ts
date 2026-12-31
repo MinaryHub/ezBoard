@@ -2,6 +2,7 @@
 // KiCad 8 PCB Editor에서 바로 열어 수동 수정·3D 보기·고급 DRC를 이어갈 수 있다.
 import type { Project } from '../types';
 import { getDef, resolvePin } from './library';
+import { textWidth } from './font';
 import { VIA_D, VIA_DRILL } from './router';
 import { HOLE_D, POUR_CLEAR, POUR_EDGE, SPOKE_W, keepoutRects, mountingHoles, pourNet } from './features';
 
@@ -179,6 +180,20 @@ export function exportKicadPcb(project: Project): string {
       lines.push(`    (polygon (pts (xy ${f(e)} ${f(e)}) (xy ${f(w - e)} ${f(e)}) (xy ${f(w - e)} ${f(h - e)}) (xy ${f(e)} ${f(h - e)})))`);
       lines.push(`  )`);
     }
+  }
+
+  // 사용자 커스텀 실크스크린 텍스트
+  for (const item of project.texts ?? []) {
+    const sz = item.size ?? 1.5;
+    const tw = textWidth(item.text, sz);
+    const isBot = item.layer === 'bottom';
+    const cx = item.x + tw / 2;
+    const cy = item.y + sz / 2;
+    const layer = isBot ? 'B.SilkS' : 'F.SilkS';
+    const justify = isBot ? ' (justify mirror)' : '';
+    lines.push(`  (gr_text "${esc(item.text)}" (at ${f(cx)} ${f(cy)}) (layer "${layer}") (uuid "${uuid()}")`);
+    lines.push(`    (effects (font (size ${f(sz)} ${f(sz)}) (thickness 0.15))${justify})`);
+    lines.push(`  )`);
   }
 
   lines.push(`)`);

@@ -131,9 +131,13 @@ export function netlistIssues(project: Project): DrcIssue[] {
     'resistor', 'resistor_power', 'potentiometer', 'trimmer_pot',
     'npn', 'pnp', 'nmos', 'pmos', 'jfet', 'nmos_power', 'pmos_power',
     'darlington_npn', 'bjt_power_npn', 'bjt_power_pnp', 'igbt', 'uln2003', 'uln2803',
+    'hc595', 'max7219', 'pcf8574',
   ]);
   const isLimiter = (type?: string) => !!type && LIMITERS.has(type);
-  const LED_TYPES = new Set(['led', 'led_3mm', 'rgb_led', 'ir_led', 'led_bicolor']);
+  const LED_TYPES = new Set([
+    'led', 'led_3mm', 'rgb_led', 'ir_led', 'led_bicolor',
+    'seg7', 'led_bar10', 'optocoupler', 'opto_triac',
+  ]);
   for (const p of parts.filter((x) => LED_TYPES.has(x.type))) {
     const prefix = p.ref.toLowerCase() + '.';
     const attached = nets.filter((n) => n.pins.some((x) => x.trim().toLowerCase().startsWith(prefix)));

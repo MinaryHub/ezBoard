@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import type { Net, Part, Project } from '../src/types';
+import type { Net, Part, Project, SilkText, Track, Via } from '../src/types';
 import type { AiCircuit } from '../src/lib/ai';
 import { buildFromCircuit } from '../src/lib/build';
 import { runDrc } from '../src/lib/drc';
@@ -87,9 +87,64 @@ function normalizeProject(raw: unknown): Project {
         return out;
       })
     : [];
-  const tracks = Array.isArray(r.tracks) ? (r.tracks as Project['tracks']) : [];
-  const vias = Array.isArray(r.vias) ? (r.vias as Project['vias']) : [];
-  const sch = r.sch && typeof r.sch === 'object' && !Array.isArray(r.sch) ? (r.sch as Project['sch']) : undefined;
+  const tracks: Track[] = Array.isArray(r.tracks)
+    ? (r.tracks as unknown[])
+      .filter((tr): tr is Record<string, unknown> => !!tr && typeof tr === 'object')
+      .map((tr) => {
+        const pts: [number, number][] = Array.isArray(tr.points)
+          ? (tr.points as unknown[])
+            .filter((pt): pt is [unknown, unknown] => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+            .map((pt) => [Number(pt[0]), Number(pt[1])] as [number, number])
+          : [];
+        const w = Number(tr.width);
+        return {
+          net: typeof tr.net === 'string' ? tr.net : '',
+          layer: tr.layer === 'bottom' ? 'bottom' as const : 'top' as const,
+          width: Number.isFinite(w) ? Math.min(3.0, Math.max(0.25, w)) : 0.4,
+          points: pts,
+        };
+      })
+      .filter((tr) => tr.net.length > 0 && tr.points.length >= 2)
+    : [];
+  const vias: Via[] = Array.isArray(r.vias)
+    ? (r.vias as unknown[])
+      .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object' && typeof (v as Record<string, unknown>).net === 'string' && Number.isFinite(Number((v as Record<string, unknown>).x)) && Number.isFinite(Number((v as Record<string, unknown>).y)))
+      .map((v) => ({ net: String(v.net), x: Number(v.x), y: Number(v.y) }))
+      .filter((v) => v.net.length > 0)
+    : [];
+  let sch: Project['sch'];
+  if (r.sch && typeof r.sch === 'object' && !Array.isArray(r.sch)) {
+    const cleanSch: Record<string, { x: number; y: number; rot: number }> = {};
+    for (const [ref, entry] of Object.entries(r.sch as Record<string, unknown>)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const e = entry as Record<string, unknown>;
+      const sx = Number(e.x), sy = Number(e.y), sr = Number(e.rot);
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+      cleanSch[ref] = {
+        x: sx,
+        y: sy,
+        rot: Number.isFinite(sr) ? (((Math.round(sr / 90) * 90) % 360) + 360) % 360 : 0,
+      };
+    }
+    if (Object.keys(cleanSch).length) sch = cleanSch;
+  }
+  const texts: SilkText[] | undefined = Array.isArray(r.texts)
+    ? (r.texts as unknown[])
+      .filter((t): t is Record<string, unknown> => !!t && typeof t === 'object' && typeof (t as Record<string, unknown>).text === 'string' && Number.isFinite(Number((t as Record<string, unknown>).x)) && Number.isFinite(Number((t as Record<string, unknown>).y)))
+      .map((t, idx) => {
+        const sz = Number(t.size);
+        const text = String(t.text).trim().slice(0, 40);
+        return {
+          id: typeof t.id === 'string' && t.id ? t.id : `txt-${idx + 1}`,
+          text,
+          x: Number(t.x),
+          y: Number(t.y),
+          size: Number.isFinite(sz) ? Math.min(6, Math.max(0.8, sz)) : 1.5,
+          layer: t.layer === 'bottom' ? 'bottom' as const : 'top' as const,
+        };
+      })
+      .filter((t) => t.text.length > 0)
+    : undefined;
   return {
     name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : 'ezBoard Project',
     board,
@@ -98,6 +153,7 @@ function normalizeProject(raw: unknown): Project {
     tracks,
     vias,
     sch,
+    texts: texts?.length ? texts : undefined,
     pour: typeof r.pour === 'boolean' ? r.pour : true,
     holes: typeof r.holes === 'boolean' ? r.holes : false,
   };
@@ -125,7 +181,7 @@ function writeTextFile(filePath: string, content: string): string {
 const TOOLS = [
   {
     name: 'ezboard_list_parts',
-    description: 'Search and list available through-hole (THT) components in the ezBoard library (52 parts) with pin names, footprints, default values, and antenna keepout info.',
+    description: `Search and list available through-hole (THT) components in the ezBoard library (${LIBRARY_LIST.length} parts) with pin names, footprints, default values, and antenna keepout info.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -325,7 +381,7 @@ const TOOLS = [
   },
   {
     name: 'ezboard_generate_firmware',
-    description: 'Analyze MCU (Arduino Nano, ESP32 DevKit, Raspberry Pi Pico) pin connections in an ezBoard project and generate a pin-mapped starter sketch (.ino or MicroPython).',
+    description: 'Analyze MCU (Arduino Nano, Pro Mini, ESP32 DevKit, ESP32-S3 SuperMini, Wemos D1 Mini, Seeed XIAO ESP32C3, Raspberry Pi Pico, STM32 Blue Pill, Teensy 4.0, ATtiny85, ATmega328P) pin connections in an ezBoard project and generate a pin-mapped starter sketch (.ino or MicroPython).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -453,7 +509,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
         grown,
         board: project.board,
         route: {
-          routed: route.routed,
+          routed: route.failed.length === 0,
           failedCount: route.failed.length,
           failed: route.failed,
           tracks: route.tracks.length,
@@ -551,7 +607,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
           const r = dot >= 0 ? pin.slice(0, dot).trim().toLowerCase() : '';
           return !rmParts.has(r);
         }),
-      })).filter((n) => n.pins.length > 0);
+      })).filter((n) => n.pins.length > 1);
 
       // 2. Upsert parts
       const keepRefs = new Set(parts.map((p) => p.ref));
@@ -750,7 +806,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
       const lang = args.lang === 'ko' ? 'ko' : 'en';
       const mcu = detectMcu(project);
       if (!mcu) {
-        throw new Error('No supported MCU (arduino_nano, esp32_devkit, pico) found in this project.');
+        throw new Error('No supported MCU (arduino_nano, arduino_pro_mini, esp32_devkit, esp32_s3_mini, d1_mini, xiao_esp32c3, pico, stm32_bluepill, teensy40, attiny85, atmega328p) found in this project.');
       }
       return {
         mcu: { ref: mcu.ref, type: mcu.type, value: mcu.value },

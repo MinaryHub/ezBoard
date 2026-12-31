@@ -6,7 +6,10 @@ import type { DrcIssue } from '../lib/drc';
 import { bomItems, buildBom, buildGerberOnlyZip, buildZip } from '../lib/gerber';
 import { exportKicadPcb } from '../lib/kicad';
 import { exportTrueScaleSvg, printTrueScale } from '../lib/exportImage';
+import { exportProjectStl } from '../lib/exportStl';
+import { matchesPartQuery, pushRecentPart, readFavParts, readRecentParts, toggleFavPart } from '../lib/partSearch';
 import { saveFile } from '../lib/platform';
+import type { Layer } from '../types';
 import { t as tt, useLang, useT, type TKey } from '../i18n';
 import Icon, { type IconName } from './Icon';
 import { PartThumb } from './PartThumb';
@@ -314,23 +317,45 @@ function AddTab() {
   const t = useT();
   const [q, setQ] = useState('');
   const [activeCat, setActiveCat] = useState<string>('all');
+  const [favs, setFavs] = useState<string[]>(() => readFavParts());
+  const [recents, setRecents] = useState<string[]>(() => readRecentParts());
+  const favSet = useMemo(() => new Set(favs), [favs]);
+
   const allCats = useMemo(() => {
     const m = new Map<string, number>();
     for (const d of LIBRARY_LIST) m.set(d.category, (m.get(d.category) ?? 0) + 1);
     return [...m.entries()];
   }, []);
+
+  const recentDefs = useMemo(
+    () => recents.map((type) => getDef(type)).filter((d): d is NonNullable<typeof d> => !!d),
+    [recents],
+  );
+
   const cats = useMemo(() => {
     const m = new Map<string, typeof LIBRARY_LIST>();
-    const needle = q.trim().toLowerCase();
+    const needle = q.trim();
     for (const d of LIBRARY_LIST) {
-      if (!needle && activeCat !== 'all' && d.category !== activeCat) continue;
-      const hay = `${d.name} ${partName(d)} ${d.type} ${d.defaultValue} ${d.desc} ${partDesc(d)}`.toLowerCase();
-      if (needle && !hay.includes(needle)) continue;
+      if (!needle) {
+        if (activeCat === 'favs' && !favSet.has(d.type)) continue;
+        if (activeCat !== 'all' && activeCat !== 'favs' && d.category !== activeCat) continue;
+      } else if (!matchesPartQuery(d, needle)) {
+        continue;
+      }
       if (!m.has(d.category)) m.set(d.category, []);
       m.get(d.category)!.push(d);
     }
     return [...m.entries()];
-  }, [q, activeCat, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q, activeCat, favSet, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const placePart = (d: (typeof LIBRARY_LIST)[number]) => {
+    const parts = useStore.getState().project.parts;
+    const ref = nextRef(parts, d.prefix);
+    addPart({ ref, type: d.type, value: partDefaultValue(d), x: 0, y: 0, rot: 0 });
+    setRecents(pushRecentPart(d.type));
+    notify(t('toast.added', { ref }));
+  };
+
   return (
     <>
       <input className="search" placeholder={t('add.search')} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('add.search')} />
@@ -342,6 +367,13 @@ function AddTab() {
             onClick={() => setActiveCat('all')}
           >
             {t('add.all')} <em>{LIBRARY_LIST.length}</em>
+          </button>
+          <button
+            type="button"
+            className={`lib-cat${activeCat === 'favs' ? ' active' : ''}`}
+            onClick={() => setActiveCat('favs')}
+          >
+            ★ {t('add.favs')} <em>{favs.length}</em>
           </button>
           {allCats.map(([cat, count]) => (
             <button
@@ -355,28 +387,59 @@ function AddTab() {
           ))}
         </div>
       )}
+      {!q.trim() && activeCat === 'all' && recentDefs.length > 0 && (
+        <div className="lib-recent">
+          <div className="section-label">{t('add.recent')} ({recentDefs.length})</div>
+          <div className="lib-recent-row">
+            {recentDefs.map((d) => (
+              <button
+                key={`rec-${d.type}`}
+                type="button"
+                className="lib-recent-chip"
+                data-tip={partDesc(d)}
+                onClick={() => placePart(d)}
+              >
+                <PartThumb type={d.type} value={partDefaultValue(d)} className="lib-recent-thumb" />
+                <span>{partName(d)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <Html className="tip" html={t('add.tip')} />
-      {cats.map(([cat, list]) => (
+      {cats.length === 0 ? (
+        <div className="empty" style={{ padding: '20px 8px' }}>{t('add.noResults')}</div>
+      ) : cats.map(([cat, list]) => (
         <div key={cat}>
           <div className="section-label">{catName(cat)} ({list.length})</div>
           <div className="lib-grid">
-            {list.map((d) => (
-              <button
-                key={d.type}
-                className="lib-item"
-                data-tip={partDesc(d)}
-                onClick={() => {
-                  const parts = useStore.getState().project.parts;
-                  const ref = nextRef(parts, d.prefix);
-                  addPart({ ref, type: d.type, value: partDefaultValue(d), x: 0, y: 0, rot: 0 });
-                  notify(t('toast.added', { ref }));
-                }}
-              >
-                <PartThumb type={d.type} value={partDefaultValue(d)} />
-                <b>{partName(d)}</b>
-                <span>{partDefaultValue(d)}</span>
-              </button>
-            ))}
+            {list.map((d) => {
+              const isFav = favSet.has(d.type);
+              return (
+                <div key={d.type} className="lib-card">
+                  <button
+                    type="button"
+                    className="lib-item"
+                    data-tip={partDesc(d)}
+                    onClick={() => placePart(d)}
+                  >
+                    <PartThumb type={d.type} value={partDefaultValue(d)} />
+                    <b>{partName(d)}</b>
+                    <span>{partDefaultValue(d)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`lib-fav${isFav ? ' on' : ''}`}
+                    aria-label={t('add.favToggle')}
+                    aria-pressed={isFav}
+                    data-tip={t('add.favToggle')}
+                    onClick={() => setFavs(toggleFavPart(d.type))}
+                  >
+                    ★
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
       ))}
@@ -387,10 +450,11 @@ function AddTab() {
 function NetsTab() {
   const project = useStore((s) => s.project);
   const highlightNet = useStore((s) => s.highlightNet);
-  const { commit, setHighlightNet, setNetWidth, rerouteNet, clearNetTracks, notify } = useStore.getState();
+  const { commit, setHighlightNet, setNetWidth, renameNet, rerouteNet, clearNetTracks, notify } = useStore.getState();
   const t = useT();
   const [newPins, setNewPins] = useState('');
   const [newName, setNewName] = useState('');
+  const [editingNet, setEditingNet] = useState<{ orig: string; draft: string } | null>(null);
   const setNets = (nets: typeof project.nets) => commit({ ...project, nets: nets.filter((n) => n.pins.length > 0), tracks: [], vias: [] });
 
   const allPins = useMemo(() => {
@@ -423,6 +487,14 @@ function NetsTab() {
     setNewPins(''); setNewName('');
   };
 
+  const commitRename = () => {
+    if (!editingNet) return;
+    const { orig, draft } = editingNet;
+    setEditingNet(null);
+    const trimmed = draft.trim();
+    if (trimmed && trimmed !== orig) renameNet(orig, trimmed);
+  };
+
   return (
     <>
       <datalist id="ezboard-pins">
@@ -432,6 +504,7 @@ function NetsTab() {
       {project.nets.length === 0 && <div className="empty">{t('nets.empty')}</div>}
       {project.nets.map((n, i) => {
         const hasTracks = project.tracks.some((tr) => tr.net === n.name);
+        const isEditing = editingNet?.orig === n.name;
         return (
         <div
           key={n.name + i}
@@ -440,7 +513,30 @@ function NetsTab() {
           onPointerLeave={() => setHighlightNet(null)}
         >
           <div className="net-head">
-            <span className="net-tag">{n.name}</span>
+            {isEditing ? (
+              <input
+                className="net-rename-input"
+                autoFocus
+                value={editingNet.draft}
+                onChange={(e) => setEditingNet({ orig: n.name, draft: e.target.value })}
+                onBlur={commitRename}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === 'Enter') { e.preventDefault(); commitRename(); }
+                  else if (e.key === 'Escape') { e.preventDefault(); setEditingNet(null); }
+                }}
+                aria-label={t('nets.renameTip')}
+              />
+            ) : (
+              <button
+                type="button"
+                className="net-tag editable"
+                data-tip={t('nets.renameTip')}
+                onClick={() => setEditingNet({ orig: n.name, draft: n.name })}
+              >
+                {n.name}
+              </button>
+            )}
             <div className="net-head-actions">
               <select
                 className="net-width"
@@ -573,11 +669,16 @@ function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage
   const project = useStore((s) => s.project);
   const setBoard = useStore((s) => s.setBoard);
   const fitBoardToParts = useStore((s) => s.fitBoardToParts);
+  const addSilkText = useStore((s) => s.addSilkText);
+  const updateSilkText = useStore((s) => s.updateSilkText);
+  const deleteSilkText = useStore((s) => s.deleteSilkText);
   const notify = useStore((s) => s.notify);
   const lang = useLang((s) => s.lang);
   const t = useT();
   const errors = issues.filter((i) => i.level === 'error');
   const [sizeDraft, setSizeDraft] = useState<{ ow: number; oh: number; w: string; h: string } | null>(null);
+  const [newText, setNewText] = useState('');
+  const [newTextLayer, setNewTextLayer] = useState<Layer>('top');
   const w = sizeDraft && sizeDraft.ow === project.board.width && sizeDraft.oh === project.board.height ? sizeDraft.w : String(project.board.width);
   const h = sizeDraft && sizeDraft.ow === project.board.width && sizeDraft.oh === project.board.height ? sizeDraft.h : String(project.board.height);
   const rows = useMemo(() => bomItems(project), [project, lang]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -590,6 +691,13 @@ function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage
     e.preventDefault();
     setSizeDraft(null);
     if (nw !== project.board.width || nh !== project.board.height) setBoard(nw, nh);
+  };
+  const submitSilkText = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newText.trim();
+    if (!trimmed) return;
+    addSilkText(trimmed, newTextLayer, 1.5);
+    setNewText('');
   };
 
   return (
@@ -633,6 +741,65 @@ function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage
         <input type="checkbox" checked={!!project.holes} onChange={(e) => useStore.getState().setHoles(e.target.checked)} />{t('order.holes')}
       </label>
 
+      <div className="section-label">{t('order.texts')}</div>
+      <form className="silk-text-form" onSubmit={submitSilkText}>
+        <input
+          maxLength={40}
+          placeholder={t('order.textPlaceholder')}
+          value={newText}
+          onChange={(e) => setNewText(e.target.value)}
+          aria-label={t('order.texts')}
+        />
+        <select
+          value={newTextLayer}
+          onChange={(e) => setNewTextLayer(e.target.value === 'bottom' ? 'bottom' : 'top')}
+          aria-label="Silkscreen layer"
+        >
+          <option value="top">{t('order.textTop')}</option>
+          <option value="bottom">{t('order.textBottom')}</option>
+        </select>
+        <button type="submit" className="small" disabled={!newText.trim()}>{t('order.textAdd')}</button>
+      </form>
+      {(project.texts ?? []).length > 0 && (
+        <div className="silk-text-list">
+          {(project.texts ?? []).map((item) => (
+            <div key={item.id} className="silk-text-row">
+              <div className="silk-text-head">
+                <span className="silk-text-label" title={item.text}>{item.text}</span>
+                <button
+                  type="button"
+                  className="ghost small danger"
+                  onClick={() => deleteSilkText(item.id)}
+                  aria-label={t('part.delete')}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </div>
+              <div className="silk-text-controls">
+                <select
+                  value={item.layer ?? 'top'}
+                  onChange={(e) => updateSilkText(item.id, { layer: e.target.value === 'bottom' ? 'bottom' : 'top' })}
+                  aria-label="Layer"
+                >
+                  <option value="top">{t('order.textTop')}</option>
+                  <option value="bottom">{t('order.textBottom')}</option>
+                </select>
+                <select
+                  value={String(item.size ?? 1.5)}
+                  onChange={(e) => updateSilkText(item.id, { size: Number(e.target.value) })}
+                  aria-label="Text size mm"
+                >
+                  <option value="1">1.0mm</option>
+                  <option value="1.5">1.5mm</option>
+                  <option value="2.2">2.2mm</option>
+                  <option value="3">3.0mm</option>
+                </select>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="section-label">{t('order.make')}</div>
       {errors.length > 0 && <div className="issue error static">{t('order.hasErrors', { n: errors.length })}</div>}
       <button
@@ -654,6 +821,22 @@ function OrderTab({ issues, onExportImage }: { issues: DrcIssue[]; onExportImage
         onClick={() => download(new Blob([exportKicadPcb(project)], { type: 'text/plain;charset=utf-8' }), `${fileBase(project.name)}.kicad_pcb`)}
       >
         {t('order.kicad')}
+      </button>
+      <button
+        className="block"
+        disabled={!project.parts.length}
+        data-tip={t('tip.orderStl')}
+        onClick={async () => {
+          const fn = `${fileBase(project.name)}_3d.stl`;
+          try {
+            await exportProjectStl(project, fn);
+            notify(t('toast.stlSaved', { name: fn }));
+          } catch (e) {
+            notify(t('toast.saveFail', { msg: (e as Error).message }));
+          }
+        }}
+      >
+        {t('order.stl')}
       </button>
 
       <div className="section-label">{t('order.exportImg')}</div>

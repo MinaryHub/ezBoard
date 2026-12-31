@@ -46,6 +46,16 @@ export interface SchPos {
   rot: number;
 }
 
+/** 보드 실크스크린 커스텀 텍스트 라벨 */
+export interface SilkText {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  size?: number;   // 글자 높이 (mm, 기본 1.5, 0.8~6.0)
+  layer?: Layer;   // 'top' (기본) | 'bottom'
+}
+
 export interface Project {
   name: string;
   board: Board;
@@ -58,6 +68,8 @@ export interface Project {
   pour?: boolean;
   /** 네 귀퉁이에 M3 고정 나사 구멍 */
   holes?: boolean;
+  /** 보드 위 커스텀 실크스크린 텍스트 */
+  texts?: SilkText[];
 }
 
 export interface AiCircuitSnapshot {

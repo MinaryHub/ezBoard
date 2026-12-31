@@ -6,11 +6,13 @@ import { usePinchZoom } from './usePinchZoom';
 import { useRefitOnShow } from './useRefitOnShow';
 import { getDef, partBox, placedPads, rotatePoint, resolvePin, type PlacedPad } from '../lib/library';
 import { netConnections, snap } from '../lib/geometry';
-import { textStrokes } from '../lib/font';
-import { partPinSilkLabels, refLabelPosForPart } from '../lib/gerber';
+import { textStrokes, textWidth } from '../lib/font';
+import { customSilkTextStrokes, partPinSilkLabels, refLabelPosForPart } from '../lib/gerber';
 import { keepoutRects } from '../lib/features';
-import { VIA_D, VIA_DRILL } from '../lib/router';
+import { PITCH, VIA_D, VIA_DRILL, netTrackWidth, simplify } from '../lib/router';
+import { connectPins } from '../lib/connect';
 import { clearanceViolations, type DrcIssue } from '../lib/drc';
+import type { Layer, Track, Via } from '../types';
 import PinMenu from './PinMenu';
 import { MountingHoles, PourLayer } from './PourLayer';
 import CanvasHud from './CanvasHud';
@@ -19,10 +21,17 @@ import Icon from './Icon';
 type Drag =
   | { kind: 'part'; ref: string; dx: number; dy: number; x: number; y: number }
   | { kind: 'parts'; anchorRef: string; sx: number; sy: number; dx: number; dy: number; origins: Record<string, { x: number; y: number }> }
+  | { kind: 'text'; id: string; dx: number; dy: number; x: number; y: number }
   | { kind: 'marquee'; x1: number; y1: number; x2: number; y2: number; additive: boolean }
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
   | { kind: 'wire'; from: PlacedPad; x: number; y: number; sx: number; sy: number }
   | { kind: 'resize'; edge: 'e' | 's' | 'se'; w: number; h: number };
+
+interface TraceSession {
+  startPad: PlacedPad;
+  segments: { layer: Layer; points: [number, number][] }[];
+  vias: [number, number][];
+}
 
 interface RulerMeasure {
   x1: number;
@@ -38,6 +47,25 @@ const PAD_SNAP = 0.8;
 /** 이만큼(화면 px) 안 움직이고 떼면 탭으로 본다 */
 const TAP_PX = 8;
 
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+/** 45° 대각선 + 직각 2세그먼트 경로 생성 (from 제외, 도착점 포함) */
+function build45Path(from: [number, number], to: [number, number]): [number, number][] {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  if (Math.hypot(dx, dy) < 0.01) return [];
+  const adx = Math.abs(dx), ady = Math.abs(dy);
+  if (adx < 0.01 || ady < 0.01 || Math.abs(adx - ady) < 0.01) {
+    return [[round3(to[0]), round3(to[1])]];
+  }
+  const diag = Math.min(adx, ady);
+  const mid: [number, number] = [
+    round3(from[0] + Math.sign(dx) * diag),
+    round3(from[1] + Math.sign(dy) * diag),
+  ];
+  return [mid, [round3(to[0]), round3(to[1])]];
+}
+
 export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   const project = useStore((s) => s.project);
   const selected = useStore((s) => s.selected);
@@ -46,13 +74,16 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   const view = useStore((s) => s.view);
   const realSide = useStore((s) => s.realSide);
   const tool = useStore((s) => s.tool);
+  const traceLayer = useStore((s) => s.traceLayer);
   const show = useStore((s) => s.showLayer);
   const lastRoute = useStore((s) => s.lastRoute);
   const locateReq = useStore((s) => s.locateReq);
   const {
     select, toggleSelect, setSelection, setHighlightNet, movePart, moveParts,
     nudgeParts, rotatePart, toggleLockPart, duplicatePart, deleteParts, alignParts,
-    toggleRealSide, setBoard, setTool, toggleRuler, connectSchPins, disconnectSchPin,
+    toggleRealSide, setBoard, setTool, toggleRuler, toggleTraceTool, toggleTraceLayer,
+    deleteTrackAt, updateSilkText, deleteSilkText,
+    connectSchPins, disconnectSchPin,
   } = useStore.getState();
 
   const svgRef = useRef<SVGSVGElement>(null);
@@ -63,6 +94,8 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   const [menu, setMenu] = useState<{ x: number; y: number; pad: PlacedPad } | null>(null);
   const [ruler, setRuler] = useState<RulerMeasure | null>(null);
   const [rulerHover, setRulerHover] = useState<{ x: number; y: number; snapped: boolean } | null>(null);
+  const [traceSession, setTraceSession] = useState<TraceSession | null>(null);
+  const [traceCursor, setTraceCursor] = useState<{ x: number; y: number; pad: PlacedPad | null } | null>(null);
   const [pulseRef, setPulseRef] = useState<string | null>(null);
   const vbRef = useRef(vb);
   vbRef.current = vb;
@@ -73,6 +106,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   const real = view === 'real';
   const realBack = real && realSide === 'bottom';
   const isRuler = !real && tool === 'ruler';
+  const isTrace = !real && tool === 'trace';
 
   const cancelAnim = useCallback(() => {
     if (animRef.current) { cancelAnimationFrame(animRef.current); animRef.current = 0; }
@@ -83,6 +117,8 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
   useEffect(() => {
     if (!isRuler) { setRuler(null); setRulerHover(null); }
   }, [isRuler]);
+  const activeTrace = isTrace ? traceSession : null;
+  const activeTraceCursor = isTrace ? traceCursor : null;
 
   // 보드 크기가 바뀌면 화면에 맞추기 (숨겨진 0 크기 상태에서는 건너뜀)
   const fit = useCallback(() => {
@@ -153,6 +189,135 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
     });
   }, [cancelAnim]);
 
+  // 드래그 중에는 로컬 좌표만 갱신해 전체 리렌더·DRC·저장 부하를 없애고, 놓을 때 한 번만 커밋
+  const displayParts = useMemo(() => {
+    if (drag?.kind === 'part') {
+      return project.parts.map((p) => (p.ref === drag.ref ? { ...p, x: drag.x, y: drag.y } : p));
+    }
+    if (drag?.kind === 'parts') {
+      return project.parts.map((p) => {
+        const orig = drag.origins[p.ref];
+        return orig ? { ...p, x: snap(orig.x + drag.dx), y: snap(orig.y + drag.dy) } : p;
+      });
+    }
+    return project.parts;
+  }, [project.parts, drag]);
+
+  const displayTexts = useMemo(() => {
+    const list = project.texts ?? [];
+    if (drag?.kind === 'text') {
+      return list.map((item) => (item.id === drag.id ? { ...item, x: drag.x, y: drag.y } : item));
+    }
+    return list;
+  }, [project.texts, drag]);
+
+  const pads = useMemo(() => displayParts.flatMap(placedPads), [displayParts]);
+
+  const padAt = (x: number, y: number, except?: PlacedPad): PlacedPad | null => {
+    let best: PlacedPad | null = null;
+    let bd = Infinity;
+    for (const p of pads) {
+      if (except && p.ref === except.ref && p.num === except.num) continue;
+      const reach = Math.max(p.aw, p.ah) / 2 + PAD_SNAP;
+      const d = Math.hypot(p.ax - x, p.ay - y);
+      if (d <= reach && d < bd) { bd = d; best = p; }
+    }
+    return best;
+  };
+
+  const snapTracePoint = (raw: { x: number; y: number }, free: boolean): { x: number; y: number; pad: PlacedPad | null } => {
+    const hit = padAt(raw.x, raw.y, activeTrace?.startPad);
+    if (hit) return { x: round3(hit.ax), y: round3(hit.ay), pad: hit };
+    if (free) return { x: round3(raw.x), y: round3(raw.y), pad: null };
+    return { x: round3(Math.round(raw.x / PITCH) * PITCH), y: round3(Math.round(raw.y / PITCH) * PITCH), pad: null };
+  };
+
+  const dropVia = () => {
+    const st = useStore.getState();
+    if (!activeTrace) { st.toggleTraceLayer(); return; }
+    const lastSeg = activeTrace.segments[activeTrace.segments.length - 1];
+    const lastPt = lastSeg.points[lastSeg.points.length - 1];
+    const target: [number, number] = activeTraceCursor ? [activeTraceCursor.x, activeTraceCursor.y] : lastPt;
+    const knee = build45Path(lastPt, target);
+    const updatedLast = { ...lastSeg, points: [...lastSeg.points, ...knee] };
+    const nextLayer: Layer = traceLayer === 'top' ? 'bottom' : 'top';
+    setTraceSession({
+      ...activeTrace,
+      segments: [...activeTrace.segments.slice(0, -1), updatedLast, { layer: nextLayer, points: [target] }],
+      vias: [...activeTrace.vias, target],
+    });
+    st.setTraceLayer(nextLayer);
+  };
+
+  const undoTracePoint = () => {
+    if (!activeTrace) return;
+    const segs = activeTrace.segments;
+    const lastSeg = segs[segs.length - 1];
+    if (lastSeg.points.length > 1) {
+      const updated = { ...lastSeg, points: lastSeg.points.slice(0, -1) };
+      setTraceSession({ ...activeTrace, segments: [...segs.slice(0, -1), updated] });
+      return;
+    }
+    if (segs.length > 1) {
+      const prevSeg = segs[segs.length - 2];
+      setTraceSession({
+        ...activeTrace,
+        segments: segs.slice(0, -1),
+        vias: activeTrace.vias.slice(0, -1),
+      });
+      useStore.getState().setTraceLayer(prevSeg.layer);
+      return;
+    }
+    setTraceSession(null);
+  };
+
+  const handleTracePadClick = (pad: PlacedPad) => {
+    if (!activeTrace) {
+      setTraceSession({
+        startPad: pad,
+        segments: [{ layer: traceLayer, points: [[round3(pad.ax), round3(pad.ay)]] }],
+        vias: [],
+      });
+      return;
+    }
+    if (pad.ref === activeTrace.startPad.ref && pad.num === activeTrace.startPad.num) {
+      setTraceSession(null);
+      return;
+    }
+    const res = connectPins(
+      project,
+      { ref: activeTrace.startPad.ref, name: activeTrace.startPad.pin },
+      { ref: pad.ref, name: pad.pin },
+    );
+    if (!res.ok && res.reason === 'short') {
+      useStore.getState().notify(tr('toast.wireShort', { a: res.a!, b: res.b! }));
+      setTraceSession(null);
+      return;
+    }
+    const netName = res.ok ? res.net : (res.a ?? '');
+    if (!netName) { setTraceSession(null); return; }
+    const nextNets = res.ok ? res.project.nets : undefined;
+    const mergedFrom = res.ok ? res.merged : undefined;
+    const netObj = (nextNets ?? project.nets).find((n) => n.name === netName) ?? { name: netName };
+    const width = netTrackWidth(netObj);
+
+    const lastSeg = activeTrace.segments[activeTrace.segments.length - 1];
+    const lastPt = lastSeg.points[lastSeg.points.length - 1];
+    const endPt: [number, number] = [round3(pad.ax), round3(pad.ay)];
+    const finalSegs = [
+      ...activeTrace.segments.slice(0, -1),
+      { ...lastSeg, points: [...lastSeg.points, ...build45Path(lastPt, endPt)] },
+    ];
+    const tracks: Track[] = [];
+    for (const seg of finalSegs) {
+      const pts = simplify(seg.points);
+      if (pts.length >= 2) tracks.push({ net: netName, layer: seg.layer, width, points: pts });
+    }
+    const vias: Via[] = activeTrace.vias.map(([x, y]) => ({ net: netName, x, y }));
+    useStore.getState().addManualRoute(tracks, vias, nextNets, mergedFrom);
+    setTraceSession(null);
+  };
+
   // 키보드 단축키 (모달이 열려 있거나 캔버스가 숨겨져 있으면 무시, Ctrl/Cmd+R 등 브라우저 단축키 보존)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -171,10 +336,15 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape') {
+        if (activeTrace) { setTraceSession(null); return; }
+        if (tool === 'trace') { setTool('select'); return; }
         if (ruler) { setRuler(null); return; }
         if (tool === 'ruler') { setTool('select'); return; }
         setDrag(null); select(null); return;
       }
+      if (!real && (e.key === 'w' || e.key === 'W')) { toggleTraceTool(); return; }
+      if (isTrace && (e.key === 'v' || e.key === 'V')) { dropVia(); return; }
+      if (isTrace && e.key === 'Backspace' && activeTrace) { e.preventDefault(); undoTracePoint(); return; }
       if (!real && (e.key === 'm' || e.key === 'M')) { toggleRuler(); return; }
       if (e.key === 'f' || e.key === 'F' || e.key === '0') { fit(); return; }
       if (e.key === '=' || e.key === '+') { zoomBy(0.8); return; }
@@ -191,7 +361,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selected, selectedRefs, project.parts, real, realBack, tool, ruler, rotatePart, duplicatePart, deleteParts, nudgeParts, select, setSelection, setTool, toggleRuler, fit, zoomBy]);
+  }, [selected, selectedRefs, project.parts, real, realBack, tool, isTrace, activeTrace, activeTraceCursor, traceLayer, ruler, rotatePart, duplicatePart, deleteParts, nudgeParts, select, setSelection, setTool, toggleRuler, toggleTraceTool, fit, zoomBy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toSvg = (e: { clientX: number; clientY: number }) => {
     const el = svgRef.current;
@@ -220,22 +390,6 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
     });
   };
 
-  // 드래그 중에는 로컬 좌표만 갱신해 전체 리렌더·DRC·저장 부하를 없애고, 놓을 때 한 번만 커밋
-  const displayParts = useMemo(() => {
-    if (drag?.kind === 'part') {
-      return project.parts.map((p) => (p.ref === drag.ref ? { ...p, x: drag.x, y: drag.y } : p));
-    }
-    if (drag?.kind === 'parts') {
-      return project.parts.map((p) => {
-        const orig = drag.origins[p.ref];
-        return orig ? { ...p, x: snap(orig.x + drag.dx), y: snap(orig.y + drag.dy) } : p;
-      });
-    }
-    return project.parts;
-  }, [project.parts, drag]);
-
-  const pads = useMemo(() => displayParts.flatMap(placedPads), [displayParts]);
-
   /** 측정 자 스냅: 패드 중심 → 보드 꼭짓점 → 0.5mm 격자 (Alt 누르면 자유 측정) */
   const snapRulerPoint = (raw: { x: number; y: number }, free: boolean): { x: number; y: number; snapped: boolean } => {
     if (free) return { x: Math.round(raw.x * 100) / 100, y: Math.round(raw.y * 100) / 100, snapped: false };
@@ -260,6 +414,10 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       if (ruler?.active) setRuler((r) => (r ? { ...r, x2: sp.x, y2: sp.y } : null));
       return;
     }
+    if (isTrace && !drag) {
+      setTraceCursor(snapTracePoint(toBoard(e), e.altKey));
+      return;
+    }
     if (!drag) return;
     if (drag.kind === 'resize') {
       const p = toBoard(e);
@@ -268,6 +426,13 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       const nw = drag.edge === 's' ? drag.w : clampDim(p.x);
       const nh = drag.edge === 'e' ? drag.h : clampDim(p.y);
       if (nw !== drag.w || nh !== drag.h) setDrag({ ...drag, w: nw, h: nh });
+      return;
+    }
+    if (drag.kind === 'text') {
+      const p = toBoard(e);
+      const nx = Math.round((p.x - drag.dx) * 4) / 4;
+      const ny = Math.round((p.y - drag.dy) * 4) / 4;
+      if (nx !== drag.x || ny !== drag.y) setDrag({ ...drag, x: nx, y: ny });
       return;
     }
     if (drag.kind === 'marquee') {
@@ -300,18 +465,6 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
     }
   };
 
-  /** 이 위치에 있는 패드 (끌기 중 놓을 곳). 다른 부품의 패드가 겹치면 가까운 쪽 */
-  const padAt = (x: number, y: number, except?: PlacedPad): PlacedPad | null => {
-    let best: PlacedPad | null = null;
-    let bd = Infinity;
-    for (const p of pads) {
-      if (except && p.ref === except.ref && p.num === except.num) continue;
-      const reach = Math.max(p.aw, p.ah) / 2 + PAD_SNAP;
-      const d = Math.hypot(p.ax - x, p.ay - y);
-      if (d <= reach && d < bd) { bd = d; best = p; }
-    }
-    return best;
-  };
   const wireTarget = drag?.kind === 'wire' ? padAt(drag.x, drag.y, drag.from) : null;
 
   const onPointerUp = (e: React.PointerEvent) => {
@@ -327,6 +480,9 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
     }
     if (drag?.kind === 'resize') {
       if (drag.w !== board.width || drag.h !== board.height) setBoard(drag.w, drag.h);
+    } else if (drag?.kind === 'text') {
+      const orig = (project.texts ?? []).find((tx) => tx.id === drag.id);
+      if (orig && (orig.x !== drag.x || orig.y !== drag.y)) updateSilkText(drag.id, { x: drag.x, y: drag.y }, true);
     } else if (drag?.kind === 'marquee') {
       const x1 = Math.min(drag.x1, drag.x2), x2 = Math.max(drag.x1, drag.x2);
       const y1 = Math.min(drag.y1, drag.y2), y2 = Math.max(drag.y1, drag.y2);
@@ -435,7 +591,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
     <>
     <svg
       ref={svgRef}
-      className={`pcb-canvas ${isRuler ? 'ruler-mode' : ''}`}
+      className={`pcb-canvas ${isRuler ? 'ruler-mode' : ''} ${isTrace ? 'trace-mode' : ''}`}
       viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
       onWheel={onWheel}
       {...pinch}
@@ -450,6 +606,25 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
           } else {
             setRuler({ x1: sp.x, y1: sp.y, x2: sp.x, y2: sp.y, active: true });
             rulerDownPx.current = { x: e.clientX, y: e.clientY };
+          }
+          return;
+        }
+        if (isTrace && e.button === 0) {
+          setMenu(null);
+          const sp = snapTracePoint(toBoard(e), e.altKey);
+          if (sp.pad) {
+            handleTracePadClick(sp.pad);
+          } else if (traceSession) {
+            const lastSeg = traceSession.segments[traceSession.segments.length - 1];
+            const lastPt = lastSeg.points[lastSeg.points.length - 1];
+            const knee = build45Path(lastPt, [sp.x, sp.y]);
+            if (knee.length) {
+              const updatedLast = { ...lastSeg, points: [...lastSeg.points, ...knee] };
+              setTraceSession({
+                ...traceSession,
+                segments: [...traceSession.segments.slice(0, -1), updatedLast],
+              });
+            }
           }
           return;
         }
@@ -490,11 +665,11 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
         return <PourLayer key={`pour-${layer}`} project={project} side={layer} color={real ? '#2f9a5a' : colors[layer]} opacity={opacity} />;
       })}
 
-      {/* 배선 */}
+      {/* 배선 (Alt+클릭으로 개별 세그먼트 삭제) */}
       {trackLayers.map((layer) =>
-        show[layer] && project.tracks.filter((t) => t.layer === layer).map((t, i) => (
+        show[layer] && project.tracks.map((t, idx) => ({ t, idx })).filter(({ t }) => t.layer === layer).map(({ t, idx }) => (
           <polyline
-            key={`${layer}${i}`}
+            key={`${layer}-${idx}`}
             points={t.points.map((p) => p.join(',')).join(' ')}
             fill="none"
             stroke={colors[layer]}
@@ -503,6 +678,12 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
             strokeLinecap="round"
             strokeLinejoin="round"
             pointerEvents="stroke"
+            onPointerDown={(e) => {
+              if (!real && e.button === 0 && e.altKey) {
+                e.stopPropagation();
+                deleteTrackAt(idx);
+              }
+            }}
             onPointerEnter={() => setHighlightNet(t.net)}
             onPointerLeave={() => setHighlightNet(null)}
           >
@@ -558,7 +739,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
             key={part.ref}
             className="part"
             onPointerDown={(e) => {
-              if (isRuler) return;
+              if (isRuler || isTrace) return;
               e.stopPropagation();
               if (e.button !== 0) return;
               if (!real && e.shiftKey) {
@@ -584,7 +765,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
               setDrag({ kind: 'part', ref: part.ref, dx: p.x - part.x, dy: p.y - part.y, x: part.x, y: part.y });
             }}
             onDoubleClick={(e) => {
-              if (isRuler) return;
+              if (isRuler || isTrace) return;
               e.stopPropagation();
               if (!part.locked) rotatePart(part.ref);
             }}
@@ -629,11 +810,64 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
         );
       })}
 
+      {/* 사용자 커스텀 실크스크린 텍스트 (편집 보기에서 드래그 이동, Alt+클릭 삭제) */}
+      {show.silk && displayTexts.map((item) => {
+        const isBot = item.layer === 'bottom';
+        if (real && ((realBack && !isBot) || (!realBack && isBot))) return null;
+        const sz = item.size ?? 1.5;
+        const tw = Math.max(2, textWidth(item.text, sz));
+        const strokes = customSilkTextStrokes(item);
+        const col = real ? colors.silk : isBot ? '#93c5fd' : colors.silk;
+        return (
+          <g
+            key={item.id}
+            className={!real && !isRuler && !isTrace ? 'silk-custom-text' : undefined}
+            onPointerDown={(e) => {
+              if (real || isRuler || isTrace) return;
+              e.stopPropagation();
+              if (e.button !== 0) return;
+              if (e.altKey) { deleteSilkText(item.id); return; }
+              const p = toBoard(e);
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              setDrag({ kind: 'text', id: item.id, dx: p.x - item.x, dy: p.y - item.y, x: item.x, y: item.y });
+            }}
+          >
+            {!real && (
+              <rect
+                x={item.x - 0.35}
+                y={item.y - 0.35}
+                width={tw + 0.7}
+                height={sz + 0.7}
+                fill="transparent"
+                stroke={drag?.kind === 'text' && drag.id === item.id ? '#ff9e29' : 'none'}
+                strokeWidth={0.14}
+                strokeDasharray="0.4 0.3"
+              />
+            )}
+            {strokes.map((st, idx) => (
+              <polyline
+                key={idx}
+                points={st.map((pt) => pt.join(',')).join(' ')}
+                fill="none"
+                stroke={col}
+                strokeWidth={0.16}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                pointerEvents="none"
+              />
+            ))}
+            <title>{item.text} ({tr(isBot ? 'order.textBottom' : 'order.textTop')})</title>
+          </g>
+        );
+      })}
+
       {/* 패드 (부품 위에 그려서 잘 보이게) */}
       {pads.map((p) => {
         const net = pinNet.get(`${p.ref}.${p.num}`);
         const dim = !real && hoverNet && net !== hoverNet;
-        const on = (wireTarget && wireTarget.ref === p.ref && wireTarget.num === p.num) || (drag?.kind === 'wire' && drag.from.ref === p.ref && drag.from.num === p.num);
+        const isTraceStart = isTrace && traceSession?.startPad.ref === p.ref && traceSession?.startPad.num === p.num;
+        const isTraceTarget = isTrace && traceCursor?.pad?.ref === p.ref && traceCursor?.pad?.num === p.num;
+        const on = isTraceStart || isTraceTarget || (wireTarget && wireTarget.ref === p.ref && wireTarget.num === p.num) || (drag?.kind === 'wire' && drag.from.ref === p.ref && drag.from.num === p.num);
         const fill = dim ? '#6b5a2c' : on || (hoverNet && net === hoverNet) ? '#ffe28a' : colors.pad;
         return (
           <g
@@ -641,6 +875,11 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
             className="pcb-pad"
             onPointerDown={(e) => {
               if (isRuler) return;
+              if (isTrace) {
+                e.stopPropagation();
+                if (e.button === 0) handleTracePadClick(p);
+                return;
+              }
               e.stopPropagation();
               if (e.button !== 0) return;
               if (e.altKey) { disconnectSchPin({ ref: p.ref, name: p.pin }); return; }
@@ -664,6 +903,60 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
           </g>
         );
       })}
+
+      {/* 수동 배선 프리뷰 오버레이 */}
+      {isTrace && (traceSession || traceCursor) && (() => {
+        const startNet = traceSession ? pinNet.get(`${traceSession.startPad.ref}.${traceSession.startPad.num}`) : undefined;
+        const netObj = startNet ? project.nets.find((n) => n.name === startNet) : undefined;
+        const previewW = netObj ? netTrackWidth(netObj) : 0.4;
+        const lastSeg = traceSession ? traceSession.segments[traceSession.segments.length - 1] : null;
+        const lastPt = lastSeg ? lastSeg.points[lastSeg.points.length - 1] : null;
+        const livePts = lastPt && traceCursor ? [lastPt, ...build45Path(lastPt, [traceCursor.x, traceCursor.y])] : [];
+        return (
+          <g className="trace-preview" pointerEvents="none">
+            {traceSession?.segments.map((seg, i) => seg.points.length >= 2 && (
+              <polyline
+                key={`tseg-${i}`}
+                points={seg.points.map((pt) => pt.join(',')).join(' ')}
+                fill="none"
+                stroke={colors[seg.layer]}
+                strokeWidth={previewW}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                opacity={0.95}
+              />
+            ))}
+            {livePts.length >= 2 && (
+              <polyline
+                points={livePts.map((pt) => pt.join(',')).join(' ')}
+                fill="none"
+                stroke={colors[traceLayer]}
+                strokeWidth={previewW}
+                strokeDasharray="0.7 0.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                opacity={0.85}
+              />
+            )}
+            {traceSession?.vias.map(([vx, vy], i) => (
+              <g key={`tvia-${i}`}>
+                <circle cx={vx} cy={vy} r={VIA_D / 2} fill="#e5e7eb" />
+                <circle cx={vx} cy={vy} r={VIA_DRILL / 2} fill={colors.hole} />
+              </g>
+            ))}
+            {traceCursor && (
+              <circle
+                cx={traceCursor.x}
+                cy={traceCursor.y}
+                r={traceCursor.pad ? Math.max(traceCursor.pad.aw, traceCursor.pad.ah) / 2 + 0.35 : Math.max(0.4, vb.w * 0.007)}
+                fill="none"
+                stroke={traceCursor.pad ? '#ffe28a' : colors[traceLayer]}
+                strokeWidth={Math.max(0.16, vb.w * 0.0024)}
+              />
+            )}
+          </g>
+        );
+      })()}
 
       {/* 끌고 있는 새 연결 */}
       {drag?.kind === 'wire' && (
@@ -768,7 +1061,7 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       </g>
 
       {/* 보드 크기 드래그 조절 핸들 (편집 보기) */}
-      {!real && !isRuler && (() => {
+      {!real && !isRuler && !isTrace && (() => {
         const dispW = drag?.kind === 'resize' ? drag.w : board.width;
         const dispH = drag?.kind === 'resize' ? drag.h : board.height;
         const hs = Math.min(2.6, Math.max(1.1, vb.w * 0.018));
@@ -838,6 +1131,27 @@ export default function PcbCanvas({ issues = [] }: { issues?: DrcIssue[] }) {
       <div className="ruler-banner" role="status">
         <Icon name="ruler" size={13} />
         <span>{tr('ruler.hint')}</span>
+        <button type="button" className="ghost small" onClick={() => setTool('select')} aria-label={tr('common.close')}>
+          <Icon name="close" size={12} />
+        </button>
+      </div>
+    )}
+    {isTrace && (
+      <div className="trace-banner" role="status">
+        <button
+          type="button"
+          className={`trace-layer-pill ${traceLayer}`}
+          onClick={toggleTraceLayer}
+          data-tip={tr('keys.traceLayer')}
+        >
+          <i />{tr(traceLayer === 'top' ? 'tb.top' : 'tb.bottom')}
+        </button>
+        {traceSession && (
+          <button type="button" className="small" onClick={dropVia}>
+            {tr('trace.viaBtn')}
+          </button>
+        )}
+        <span>{tr('trace.hint')}</span>
         <button type="button" className="ghost small" onClick={() => setTool('select')} aria-label={tr('common.close')}>
           <Icon name="close" size={12} />
         </button>
