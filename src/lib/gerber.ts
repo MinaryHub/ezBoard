@@ -1,5 +1,5 @@
 // 거버(RS-274X) + 엑셀론 드릴 + BOM 생성. JLCPCB, PCBWay 등에 그대로 업로드 가능
-import type { Part, Project } from '../types';
+import type { Part, Project, SilkText } from '../types';
 import { getDef, partBox, placedPads, resolvePin, rotatePoint, type PlacedPad } from './library';
 import { textStrokes, textWidth } from './font';
 import { VIA_D, VIA_DRILL } from './router';
@@ -158,6 +158,15 @@ export function partPinSilkLabels(part: Part, board?: { width: number; height: n
   return out;
 }
 
+/** 커스텀 실크스크린 텍스트 스트로크 생성 (아랫면은 보드 상면 기준 좌우 반전) */
+export function customSilkTextStrokes(item: SilkText): [number, number][][] {
+  const h = item.size ?? 1.5;
+  const strokes = textStrokes(item.text, item.x, item.y, h);
+  if (item.layer !== 'bottom') return strokes;
+  const cx = item.x + textWidth(item.text, h) / 2;
+  return strokes.map((st) => st.map(([x, y]) => [cx * 2 - x, y] as [number, number]));
+}
+
 function silkFor(project: Project, g: Gerber) {
   for (const part of project.parts) {
     const def = getDef(part.type);
@@ -182,6 +191,11 @@ function silkFor(project: Project, g: Gerber) {
   const name = project.name.replace(/[^A-Za-z0-9 _.\-+/]/g, '').trim().slice(0, 24) || 'EZBOARD';
   const nh = 1.2;
   for (const st of textStrokes(name, 1.2, project.board.height - nh - 0.8, nh)) g.polyline(st, SILK_W);
+  // 사용자 커스텀 앞면 실크스크린 텍스트
+  for (const item of project.texts ?? []) {
+    if ((item.layer ?? 'top') !== 'top') continue;
+    for (const st of customSilkTextStrokes(item)) g.polyline(st, SILK_W);
+  }
 }
 
 /** 부품 객체만으로 참조 이름 위치 계산 (패드 침범 회피 포함) */
@@ -239,6 +253,15 @@ export function buildGerbers(project: Project): Record<string, string> {
   const silk = mk('top silkscreen');
   silkFor(project, silk);
   files['ezboard-F_Silkscreen.gto'] = silk.toString('Legend,Top');
+
+  const bottomTexts = (project.texts ?? []).filter((item) => item.layer === 'bottom');
+  if (bottomTexts.length) {
+    const bsilk = mk('bottom silkscreen');
+    for (const item of bottomTexts) {
+      for (const st of customSilkTextStrokes(item)) bsilk.polyline(st, SILK_W);
+    }
+    files['ezboard-B_Silkscreen.gbo'] = bsilk.toString('Legend,Bot');
+  }
 
   const edge = mk('board outline');
   const { width: w, height: h } = project.board;
@@ -352,7 +375,10 @@ export function bomItems(project: Project): BomItem[] {
 }
 
 export function buildBom(project: Project): string {
-  const esc = (s: string) => `"${s.replace(/"/g, '""')}"`;
+  const esc = (s: string) => {
+    const safe = /^[=+\-@]/.test(s) ? ` ${s}` : s;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
   const rows = [[t('bom.no'), t('bom.part'), t('bom.value'), t('bom.qty'), t('bom.refs'), t('bom.fp')].map(esc).join(',')];
   for (const g of bomItems(project)) rows.push([String(g.no), g.name, g.value, String(g.qty), g.refs, g.fp].map(esc).join(','));
   return '\uFEFF' + rows.join('\n') + '\n';
@@ -368,6 +394,7 @@ export async function buildZip(project: Project): Promise<Blob> {
   const gerbers = buildGerbers(project);
   const folder = zip.folder('gerber')!;
   for (const [name, content] of Object.entries(gerbers)) folder.file(name, content);
+  zip.file('gerber_upload.zip', await buildGerberOnlyZip(project));
   zip.file('BOM.csv', buildBom(project));
   zip.file('board.kicad_pcb', exportKicadPcb(project));
   zip.file('check_1to1.svg', renderTrueScaleSvg(project));
@@ -378,12 +405,12 @@ export async function buildZip(project: Project): Promise<Blob> {
     'ezBoard 주문 파일 / ezBoard order files',
     '',
     '[한국어]',
-    '1. gerber 폴더를 압축(zip)해서 JLCPCB / PCBWay 등 PCB 제작 사이트에 업로드하세요.',
+    '1. gerber_upload.zip 파일을 JLCPCB / PCBWay 등 PCB 제작 사이트에 바로 업로드하세요. (개별 거버 파일은 gerber/ 폴더에도 들어 있습니다)',
     `2. 보드 크기: ${bw} x ${bh} mm, 2층, 두께 1.6mm 권장`,
     '3. BOM.csv 는 필요한 부품 목록, check_1to1.svg 는 1:1 실寸 종이 검증용, board.kicad_pcb 는 KiCad 8용 보드 파일입니다.',
     '',
     '[English]',
-    '1. Zip the gerber folder and upload it to a PCB maker such as JLCPCB or PCBWay.',
+    '1. Upload gerber_upload.zip directly to a PCB maker such as JLCPCB or PCBWay (individual files are also in gerber/).',
     `2. Board size: ${bw} x ${bh} mm, 2 layers, 1.6 mm thickness recommended`,
     '3. BOM.csv lists parts to buy, check_1to1.svg is for 1:1 paper fit check, and board.kicad_pcb opens in KiCad 8.',
     '',

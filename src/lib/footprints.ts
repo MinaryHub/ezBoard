@@ -179,7 +179,7 @@ export function nano(): Footprint {
   return {
     name: 'Arduino_Nano',
     pads,
-    silk: [...rect(0, 0, 18, 43.2), ...rect(0, -20, 7.6, 6)],
+    silk: [...rect(0, 0, 18, 43.2), ...rect(0, 20, 7.6, 6)],
     w: 18.6, h: 46.6,
   };
 }

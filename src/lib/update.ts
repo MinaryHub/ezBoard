@@ -1,6 +1,6 @@
 // 업데이트 확인: 저장소의 최신 릴리스를 보고, 지금보다 새 버전이면 알려준다.
 // (Kreate의 update.rs와 같은 출처 — GitHub releases/latest)
-import { APP_VERSION, REPO, platform, type Platform } from './meta';
+import { APP_VERSION, REPO, platform, webFetch, type Platform } from './meta';
 
 export interface ReleaseAsset { name: string; url: string; size: number }
 export interface UpdateInfo {
@@ -43,7 +43,7 @@ export function currentVersion(): string {
 }
 
 export async function checkForUpdate(signal?: AbortSignal): Promise<UpdateInfo | null> {
-  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+  const res = await webFetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
     headers: { accept: 'application/vnd.github+json' },
     signal,
   });

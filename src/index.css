@@ -835,3 +835,93 @@ code, kbd {
   .chat-input-hint { display: none; }
   .chat-composer .chat-input { margin-bottom: 10px; }
 }
+
+/* ── v1.13: 부품 즐겨찾기·최근 사용, 넷 이름 인라인 편집, 수동 배선 배너, 실크 텍스트, 보관함 백업/공유 ── */
+.lib-card { position: relative; display: flex; }
+.lib-card .lib-item { width: 100%; }
+.lib-fav {
+  position: absolute; top: 4px; right: 4px; z-index: 2;
+  width: 22px; height: 22px; padding: 0; border-radius: 50%;
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
+  border: 1px solid transparent; color: var(--text-faint);
+  font-size: 12px; line-height: 1; opacity: 0.55; transition: opacity .14s, color .14s;
+}
+.lib-card:hover .lib-fav, .lib-fav:focus-visible, .lib-fav.on { opacity: 1; }
+.lib-fav.on { color: #f59e0b; border-color: color-mix(in srgb, #f59e0b 45%, transparent); }
+.lib-fav:hover:not(:disabled) { color: #fbbf24; background: var(--raised); }
+
+.lib-recent { margin: 6px 0 8px; }
+.lib-recent-row {
+  display: flex; gap: 5px; overflow-x: auto; padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+.lib-recent-chip {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px;
+  height: 28px; padding: 2px 8px 2px 4px; border-radius: 6px;
+  background: var(--raised); border: 1px solid var(--border); color: var(--text);
+  font-size: 11px; white-space: nowrap;
+}
+.lib-recent-chip:hover:not(:disabled) { border-color: var(--accent); }
+.lib-recent-thumb { width: 20px; height: 20px; object-fit: contain; flex-shrink: 0; }
+
+.net-tag.editable {
+  background: var(--raised); border: 1px solid var(--border); border-radius: 4px;
+  padding: 1px 6px; height: 22px; font-family: var(--mono); font-size: 11.5px; font-weight: 600;
+  color: var(--text); cursor: text;
+}
+.net-tag.editable:hover { border-color: var(--accent); color: var(--accent); }
+.net-rename-input {
+  width: 110px; height: 22px; padding: 0 6px; font-family: var(--mono); font-size: 11.5px;
+  background: var(--base); border: 1px solid var(--accent); border-radius: 4px; color: var(--text);
+}
+
+.pcb-canvas.trace-mode { cursor: crosshair; }
+.silk-custom-text { cursor: grab; }
+.silk-custom-text:active { cursor: grabbing; }
+.trace-banner {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 12;
+  display: flex; align-items: center; gap: 7px; padding: 4px 10px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  border: 1px solid var(--border-strong); border-radius: 999px;
+  box-shadow: 0 6px 20px #0006; font-size: 11.5px; color: var(--text);
+  max-width: calc(100% - 24px);
+}
+.trace-banner > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trace-layer-pill {
+  height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+  border: 1px solid var(--border-strong); background: var(--raised); color: var(--text);
+}
+.trace-layer-pill i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.trace-layer-pill.top i { background: #d9483b; }
+.trace-layer-pill.bottom i { background: #3b7dd9; }
+.trace-layer-pill:hover { border-color: var(--accent); }
+
+.silk-text-form { display: flex; gap: 4px; margin-bottom: 6px; }
+.silk-text-form input { flex: 1; min-width: 0; }
+.silk-text-form select { width: 64px; flex-shrink: 0; }
+.silk-text-list { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
+.silk-text-row {
+  display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 5px 7px;
+  background: var(--raised); border: 1px solid var(--border); border-radius: 5px;
+}
+.silk-text-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.silk-text-label {
+  flex: 1; min-width: 0; font-family: var(--mono); font-size: 11.5px; font-weight: 500;
+  color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.silk-text-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.silk-text-controls select {
+  width: 100%; height: 22px; font-size: 11px; padding: 0 5px;
+  background: var(--base); border: 1px solid var(--border);
+}
+
+.lib-backup-row { display: flex; gap: 6px; margin-bottom: 8px; }
+.lib-backup-row button { flex: 1; background: var(--base); border: 1px solid var(--border-strong); }
+.lib-share-row { display: flex; gap: 6px; margin-bottom: 10px; }
+.lib-share-row input {
+  flex: 1; min-width: 0; font-size: 11.5px;
+  background: var(--base); border: 1px solid var(--border-strong);
+}
+.lib-share-row button { background: var(--base); border: 1px solid var(--border-strong); }
+

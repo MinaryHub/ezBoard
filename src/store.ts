@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { t } from './i18n';
-import type { AiSettings, ChatMessage, Part, Project, SchPos } from './types';
+import type { AiSettings, ChatMessage, Layer, Net, Part, Project, SchPos, SilkText, Track, Via } from './types';
 import { layoutSchematic } from './lib/schematic';
 import { symbolFor } from './lib/symbols';
 import { autoPlace, findFreeSpot, GRID, snap } from './lib/geometry';
@@ -15,8 +15,52 @@ import { computeFitBoard } from './lib/pcb3dHelpers';
 
 const emptyProject = (): Project => ({ name: t('app.newProject'), board: { width: 50, height: 40 }, parts: [], nets: [], tracks: [], vias: [], pour: true });
 
+export function compactMessagesForStorage(messages: ChatMessage[], maxMsgs = 60, keepSnapshots = 10): ChatMessage[] {
+  const sliced = messages.slice(-maxMsgs);
+  let remaining = keepSnapshots;
+  const out = new Array<ChatMessage>(sliced.length);
+  for (let i = sliced.length - 1; i >= 0; i--) {
+    const m = sliced[i];
+    if (m.circuit) {
+      if (remaining > 0) {
+        remaining--;
+        out[i] = m;
+      } else {
+        const { circuit: _drop, ...rest } = m;
+        void _drop;
+        out[i] = rest;
+      }
+    } else {
+      out[i] = m;
+    }
+  }
+  return out;
+}
+
+function saveChatSafe(messages: ChatMessage[]) {
+  try {
+    localStorage.setItem('ezboard.chat', JSON.stringify(compactMessagesForStorage(messages, 60, 10)));
+  } catch {
+    try {
+      localStorage.setItem('ezboard.chat', JSON.stringify(compactMessagesForStorage(messages, 24, 0)));
+    } catch { /* 저장 공간 초과 시 무시 */ }
+  }
+}
+
 function save(key: string, v: unknown) {
-  try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* 저장 실패는 무시 */ }
+  try {
+    localStorage.setItem(key, JSON.stringify(v));
+  } catch {
+    if (key === 'ezboard.project') {
+      try {
+        const cur = JSON.parse(localStorage.getItem('ezboard.chat') ?? '[]');
+        if (Array.isArray(cur)) {
+          localStorage.setItem('ezboard.chat', JSON.stringify(compactMessagesForStorage(cur as ChatMessage[], 20, 0)));
+        }
+        localStorage.setItem(key, JSON.stringify(v));
+      } catch { /* 저장 실패는 무시 */ }
+    }
+  }
 }
 
 const defaultSettings: AiSettings = {
@@ -69,7 +113,7 @@ export function sanitizeProject(raw: unknown): Project | null {
       note: typeof p.note === 'string' ? p.note : undefined,
       locked: p.locked === true ? true : undefined,
     }));
-  const nets = Array.isArray(r.nets)
+  const nets: Net[] = Array.isArray(r.nets)
     ? r.nets
       .filter((n): n is { name: string; pins: unknown[]; width?: unknown } => !!n && typeof n === 'object' && typeof (n as { name?: unknown }).name === 'string' && Array.isArray((n as { pins?: unknown }).pins))
       .map((n) => {
@@ -79,13 +123,75 @@ export function sanitizeProject(raw: unknown): Project | null {
           : { name: n.name, pins: n.pins.map(String) };
       })
     : [];
-  const tracks = Array.isArray(r.tracks)
-    ? r.tracks.filter((tr) => !!tr && typeof tr === 'object' && Array.isArray((tr as { points?: unknown }).points))
-    : [];
-  const vias = Array.isArray(r.vias)
-    ? r.vias.filter((v) => !!v && typeof v === 'object' && Number.isFinite(Number((v as { x?: unknown }).x)) && Number.isFinite(Number((v as { y?: unknown }).y)))
-    : [];
-  const sch = r.sch && typeof r.sch === 'object' && !Array.isArray(r.sch) ? (r.sch as Record<string, SchPos>) : undefined;
+  const tracks: Track[] = [];
+  if (Array.isArray(r.tracks)) {
+    for (const rawTr of r.tracks) {
+      if (!rawTr || typeof rawTr !== 'object') continue;
+      const tr = rawTr as Record<string, unknown>;
+      const net = typeof tr.net === 'string' ? tr.net.trim() : '';
+      const layer = tr.layer === 'top' || tr.layer === 'bottom' ? tr.layer : null;
+      const width = Number(tr.width);
+      if (!net || !layer || !Number.isFinite(width) || !Array.isArray(tr.points)) continue;
+      const points: [number, number][] = [];
+      for (const pt of tr.points) {
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        const px = Number(pt[0]), py = Number(pt[1]);
+        if (Number.isFinite(px) && Number.isFinite(py)) points.push([px, py]);
+      }
+      if (points.length >= 2) {
+        tracks.push({ net, layer, width: Math.min(5, Math.max(0.15, width)), points });
+      }
+    }
+  }
+  const vias: Via[] = [];
+  if (Array.isArray(r.vias)) {
+    for (const rawV of r.vias) {
+      if (!rawV || typeof rawV !== 'object') continue;
+      const v = rawV as Record<string, unknown>;
+      const net = typeof v.net === 'string' ? v.net.trim() : '';
+      const vx = Number(v.x), vy = Number(v.y);
+      if (net && Number.isFinite(vx) && Number.isFinite(vy)) {
+        vias.push({ net, x: vx, y: vy });
+      }
+    }
+  }
+  let sch: Record<string, SchPos> | undefined;
+  if (r.sch && typeof r.sch === 'object' && !Array.isArray(r.sch)) {
+    const cleanSch: Record<string, SchPos> = {};
+    for (const [k, v] of Object.entries(r.sch as Record<string, unknown>)) {
+      if (!v || typeof v !== 'object') continue;
+      const pos = v as Record<string, unknown>;
+      const sx = Number(pos.x), sy = Number(pos.y), sr = Number(pos.rot);
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+      cleanSch[k] = {
+        x: sx,
+        y: sy,
+        rot: Number.isFinite(sr) ? (((Math.round(sr / 90) * 90) % 360) + 360) % 360 : 0,
+      };
+    }
+    if (Object.keys(cleanSch).length) sch = cleanSch;
+  }
+  let texts: SilkText[] | undefined;
+  if (Array.isArray(r.texts)) {
+    const cleanTexts: SilkText[] = [];
+    r.texts.forEach((rawT, idx) => {
+      if (!rawT || typeof rawT !== 'object') return;
+      const item = rawT as Record<string, unknown>;
+      const text = typeof item.text === 'string' ? item.text.trim().slice(0, 48) : '';
+      const tx = Number(item.x), ty = Number(item.y);
+      if (!text || !Number.isFinite(tx) || !Number.isFinite(ty)) return;
+      const sz = Number(item.size);
+      cleanTexts.push({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `txt_${idx}`,
+        text,
+        x: tx,
+        y: ty,
+        size: Number.isFinite(sz) ? Math.min(6, Math.max(0.8, sz)) : 1.5,
+        layer: item.layer === 'bottom' ? 'bottom' : 'top',
+      });
+    });
+    if (cleanTexts.length) texts = cleanTexts;
+  }
   return {
     name: typeof r.name === 'string' ? r.name : base.name,
     board,
@@ -96,6 +202,7 @@ export function sanitizeProject(raw: unknown): Project | null {
     sch,
     pour: typeof r.pour === 'boolean' ? r.pour : base.pour,
     holes: typeof r.holes === 'boolean' ? r.holes : false,
+    ...(texts ? { texts } : {}),
   };
 }
 
@@ -122,7 +229,7 @@ function loadChatStorage(): ChatMessage[] {
 export type ViewMode = 'edit' | 'real';
 export type Stage = 'sch' | 'pcb';
 export type Appearance = 'dark' | 'light';
-export type PcbTool = 'select' | 'ruler';
+export type PcbTool = 'select' | 'ruler' | 'trace';
 export type AlignMode = 'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom' | 'distributeX' | 'distributeY';
 
 interface State {
@@ -143,6 +250,7 @@ interface State {
   realSide: 'top' | 'bottom';
   stage: Stage;
   tool: PcbTool;
+  traceLayer: Layer;
   appearance: Appearance;
   fitTick: number;
   locateReq: { ref: string; tick: number } | null;
@@ -168,6 +276,7 @@ interface State {
   nudgeParts: (refs: string[], dxSteps: number, dySteps: number) => void;
   alignParts: (refs: string[], mode: AlignMode) => void;
   nudgeSchPart: (ref: string, dx: number, dy: number) => void;
+  nudgeSchParts: (refs: string[], dx: number, dy: number) => void;
   updatePart: (ref: string, patch: Partial<Part>, record?: boolean) => void;
   rotatePart: (ref: string) => void;
   toggleLockPart: (ref: string) => void;
@@ -180,12 +289,18 @@ interface State {
   runAutoRoute: () => RouteResult;
   rerouteNet: (netName: string) => RouteResult;
   setNetWidth: (netName: string, width?: number) => void;
+  renameNet: (oldName: string, newName: string) => boolean;
   clearNetTracks: (netName: string) => void;
   clearRoutes: () => void;
+  addManualRoute: (tracks: Track[], vias: Via[], nextNets?: Net[], mergedFrom?: string) => void;
+  deleteTrackAt: (index: number) => void;
   setBoard: (w: number, h: number) => void;
   fitBoardToParts: () => void;
   setPour: (on: boolean) => void;
   setHoles: (on: boolean) => void;
+  addSilkText: (text: string, layer?: Layer, size?: number) => void;
+  updateSilkText: (id: string, patch: Partial<SilkText>, record?: boolean) => void;
+  deleteSilkText: (id: string) => void;
   setName: (name: string) => void;
   newProject: () => void;
   loadProject: (p: Project) => void;
@@ -198,10 +313,14 @@ interface State {
   toggleRealSide: () => void;
   setStage: (s: Stage) => void;
   setTool: (tool: PcbTool) => void;
+  setTraceLayer: (layer: Layer) => void;
+  toggleTraceLayer: () => void;
   toggleRuler: () => void;
+  toggleTraceTool: () => void;
   setAppearance: (a: Appearance) => void;
   requestFit: () => void;
   moveSchPart: (ref: string, x: number, y: number, current: Record<string, SchPos>) => void;
+  moveSchParts: (positions: Record<string, { x: number; y: number }>, current: Record<string, SchPos>) => void;
   rotateSchPart: (ref: string) => void;
   relayoutSchematic: () => void;
   connectSchPins: (a: PinId, b: PinId) => boolean;
@@ -252,6 +371,7 @@ export const useStore = create<State>((set, get) => ({
   realSide: 'top',
   stage: 'sch',
   tool: 'select',
+  traceLayer: 'top',
   appearance: (() => { try { return localStorage.getItem('ezboard.appearance') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; } })(),
   fitTick: 0,
   locateReq: null,
@@ -405,6 +525,19 @@ export const useStore = create<State>((set, get) => ({
     if (!old) return;
     s.commit({ ...s.project, sch: { ...cur, [ref]: { ...old, x: old.x + dx, y: old.y + dy } } });
   },
+  nudgeSchParts: (refs, dx, dy) => {
+    const s = get();
+    const cur = layoutSchematic(s.project.parts, s.project.nets, s.project.sch ?? {});
+    const nextSch = { ...cur };
+    let moved = false;
+    for (const ref of refs) {
+      const old = nextSch[ref];
+      if (!old) continue;
+      nextSch[ref] = { ...old, x: old.x + dx, y: old.y + dy };
+      moved = true;
+    }
+    if (moved) s.commit({ ...s.project, sch: nextSch });
+  },
   updatePart: (ref, patch, record = true) => {
     const s = get();
     const next = { ...s.project, parts: s.project.parts.map((p) => (p.ref === ref ? { ...p, ...patch } : p)) };
@@ -535,6 +668,31 @@ export const useStore = create<State>((set, get) => ({
     }
     set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: route, dirty: true }));
   },
+  renameNet: (oldName, newName) => {
+    const s = get();
+    const trimmed = newName.trim();
+    if (!trimmed || trimmed === oldName) return false;
+    if (!s.project.nets.some((n) => n.name === oldName)) return false;
+    if (s.project.nets.some((n) => n.name !== oldName && n.name.toLowerCase() === trimmed.toLowerCase())) {
+      s.notify(t('toast.netNameDup', { name: trimmed }));
+      return false;
+    }
+    const next: Project = {
+      ...s.project,
+      nets: s.project.nets.map((n) => (n.name === oldName ? { ...n, name: trimmed } : n)),
+      tracks: s.project.tracks.map((tr) => (tr.net === oldName ? { ...tr, net: trimmed } : tr)),
+      vias: s.project.vias.map((v) => (v.net === oldName ? { ...v, net: trimmed } : v)),
+    };
+    set((cur) => ({
+      project: next,
+      past: [...cur.past.slice(-50), cur.project],
+      future: [],
+      highlightNet: cur.highlightNet === oldName ? trimmed : cur.highlightNet,
+      dirty: true,
+    }));
+    get().notify(t('toast.netRenamed', { old: oldName, name: trimmed }));
+    return true;
+  },
   clearNetTracks: (netName) => {
     const s = get();
     const next = {
@@ -547,6 +705,39 @@ export const useStore = create<State>((set, get) => ({
   },
   clearRoutes: () => {
     set((cur) => ({ project: { ...cur.project, tracks: [], vias: [] }, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: null, highlightNet: null, dirty: true }));
+  },
+  addManualRoute: (tracks, vias, nextNets, mergedFrom) => {
+    if (!tracks.length && !vias.length) return;
+    const s = get();
+    const netLabel = tracks[0]?.net ?? vias[0]?.net ?? '';
+    const existingTracks = mergedFrom && netLabel
+      ? s.project.tracks.map((tr) => (tr.net === mergedFrom ? { ...tr, net: netLabel } : tr))
+      : s.project.tracks;
+    const existingVias = mergedFrom && netLabel
+      ? s.project.vias.map((v) => (v.net === mergedFrom ? { ...v, net: netLabel } : v))
+      : s.project.vias;
+    const next: Project = {
+      ...s.project,
+      ...(nextNets ? { nets: nextNets } : {}),
+      tracks: [...existingTracks, ...tracks],
+      vias: [...existingVias, ...vias],
+    };
+    set((cur) => ({ project: next, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: null, dirty: true }));
+    if (netLabel) get().notify(t('toast.traceAdded', { net: netLabel }));
+  },
+  deleteTrackAt: (index) => {
+    const s = get();
+    if (index < 0 || index >= s.project.tracks.length) return;
+    const target = s.project.tracks[index];
+    const tracks = s.project.tracks.filter((_, i) => i !== index);
+    set((cur) => ({
+      project: { ...cur.project, tracks },
+      past: [...cur.past.slice(-50), cur.project],
+      future: [],
+      lastRoute: null,
+      dirty: true,
+    }));
+    get().notify(t('toast.trackDeleted', { net: target.net }));
   },
   setBoard: (width, height) => {
     const s = get();
@@ -590,6 +781,11 @@ export const useStore = create<State>((set, get) => ({
       x: Math.round((v.x + dx) * 1000) / 1000,
       y: Math.round((v.y + dy) * 1000) / 1000,
     }));
+    const shiftedTexts = s.project.texts?.map((tx) => ({
+      ...tx,
+      x: Math.round((tx.x + dx) * 1000) / 1000,
+      y: Math.round((tx.y + dy) * 1000) / 1000,
+    }));
     const margin = 0.4;
     const hadTracks = shiftedTracks.length > 0 || shiftedVias.length > 0;
     const copperFits = !s.project.holes
@@ -603,6 +799,7 @@ export const useStore = create<State>((set, get) => ({
         parts: shiftedParts,
         tracks: keepCopper ? shiftedTracks : [],
         vias: keepCopper ? shiftedVias : [],
+        ...(shiftedTexts ? { texts: shiftedTexts } : {}),
       },
       past: [...cur.past.slice(-50), cur.project],
       future: [],
@@ -632,6 +829,45 @@ export const useStore = create<State>((set, get) => ({
       if (moved) s.notify(t('toast.holesMoved', { n: moved }));
     }
     set((cur) => ({ project: p, past: [...cur.past.slice(-50), cur.project], future: [], lastRoute: route, dirty: true }));
+  },
+  addSilkText: (rawText, layer = 'top', size = 1.5) => {
+    const text = rawText.trim().slice(0, 48);
+    if (!text) return;
+    const s = get();
+    const cur = s.project.texts ?? [];
+    const { width: bw, height: bh } = s.project.board;
+    const clampedSize = Math.min(6, Math.max(0.8, Number(size) || 1.5));
+    const entry: SilkText = {
+      id: `txt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      text,
+      x: roundCoord(Math.max(2, Math.min(bw - 10, 3 + (cur.length % 4) * 2))),
+      y: roundCoord(Math.max(2, Math.min(bh - clampedSize - 2, 3 + cur.length * (clampedSize + 1.4)))),
+      size: clampedSize,
+      layer,
+    };
+    s.commit({ ...s.project, texts: [...cur, entry] });
+  },
+  updateSilkText: (id, patch, record = true) => {
+    const s = get();
+    const cur = s.project.texts ?? [];
+    if (!cur.some((tx) => tx.id === id)) return;
+    const texts = cur.map((tx) => {
+      if (tx.id !== id) return tx;
+      const next: SilkText = { ...tx, ...patch };
+      if (typeof next.text === 'string') next.text = next.text.trim().slice(0, 48);
+      if (next.size !== undefined) next.size = Math.min(6, Math.max(0.8, Number(next.size) || 1.5));
+      return next;
+    }).filter((tx) => tx.text.length > 0);
+    const nextProj = { ...s.project, texts: texts.length ? texts : undefined };
+    if (record) s.commit(nextProj);
+    else set({ project: nextProj, dirty: true });
+  },
+  deleteSilkText: (id) => {
+    const s = get();
+    const cur = s.project.texts ?? [];
+    const texts = cur.filter((tx) => tx.id !== id);
+    if (texts.length === cur.length) return;
+    s.commit({ ...s.project, texts: texts.length ? texts : undefined });
   },
   setName: (name) => set((s) => ({ project: { ...s.project, name }, dirty: true })),
   newProject: () => set((cur) => ({
@@ -676,13 +912,29 @@ export const useStore = create<State>((set, get) => ({
   toggleRealSide: () => set((s) => ({ realSide: s.realSide === 'top' ? 'bottom' : 'top' })),
   setStage: (stage) => set((s) => ({ stage, highlightNet: null, tool: stage === 'sch' ? 'select' : s.tool })),
   setTool: (tool) => set({ tool }),
+  setTraceLayer: (traceLayer) => set({ traceLayer }),
+  toggleTraceLayer: () => set((s) => ({ traceLayer: s.traceLayer === 'top' ? 'bottom' : 'top' })),
   toggleRuler: () => set((s) => ({ tool: s.tool === 'ruler' ? 'select' : 'ruler', stage: 'pcb', view: 'edit' })),
+  toggleTraceTool: () => set((s) => ({ tool: s.tool === 'trace' ? 'select' : 'trace', stage: 'pcb', view: 'edit' })),
   setAppearance: (appearance) => { try { localStorage.setItem('ezboard.appearance', appearance); } catch { /* 무시 */ } set({ appearance }); },
   requestFit: () => set((s) => ({ fitTick: s.fitTick + 1 })),
   moveSchPart: (ref, x, y, current) => {
     const s = get();
     const old = current[ref] ?? { x, y, rot: 0 };
     s.commit({ ...s.project, sch: { ...current, [ref]: { ...old, x, y } } });
+  },
+  moveSchParts: (positions, current) => {
+    const s = get();
+    const nextSch = { ...current };
+    let changed = false;
+    for (const [ref, pos] of Object.entries(positions)) {
+      const old = current[ref] ?? { x: pos.x, y: pos.y, rot: 0 };
+      if (old.x !== pos.x || old.y !== pos.y) {
+        nextSch[ref] = { ...old, x: pos.x, y: pos.y };
+        changed = true;
+      }
+    }
+    if (changed) s.commit({ ...s.project, sch: nextSch });
   },
   rotateSchPart: (ref) => {
     const s = get();
@@ -754,5 +1006,5 @@ useStore.subscribe((s, prev) => {
       save('ezboard.project', useStore.getState().project);
     }, 350);
   }
-  if (s.messages !== prev.messages) save('ezboard.chat', s.messages.slice(-60));
+  if (s.messages !== prev.messages) saveChatSafe(s.messages);
 });

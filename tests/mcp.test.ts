@@ -152,6 +152,7 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
       outputPath: projPath,
     });
     assert.equal(built.isError, undefined);
+    assert.equal((built.data.route as { routed?: boolean }).routed, true, 'expected boolean route.routed === true');
     assert.equal(built.data.route.failedCount, 0);
     assert.equal(built.data.drc.ok, true);
     assert.ok(existsSync(projPath));
@@ -258,6 +259,31 @@ test('MCP server: full stdio lifecycle, tools, resources, and file exports', asy
     assert.ok(fw.data.pins.some((p) => p.pin === 'D5' && p.role === 'led'));
     assert.ok(fw.data.pins.some((p) => p.pin === 'D2' && p.role === 'button'));
     assert.match(fw.data.markdown, /```cpp/);
+
+    // 13b. ezboard_patch_project removeParts prunes 1-pin leftover nets (no singlePin DRC)
+    const pruned = await client.callTool<{
+      drc: { issues: { code: string }[] };
+      project: { nets: { name: string; pins: string[] }[] };
+    }>('ezboard_patch_project', {
+      projectPath: projPath,
+      removeParts: ['SW1'],
+    });
+    assert.equal(pruned.isError, undefined);
+    assert.equal(pruned.data.project.nets.some((n) => n.name === 'BTN'), false, 'single-pin BTN net should be pruned');
+    assert.equal(pruned.data.drc.issues.filter((i) => i.code === 'singlePin').length, 0);
+
+    // 13c. ezboard_generate_firmware works on attiny85
+    const tinyBuilt = await client.callTool<{ project: Record<string, unknown> }>('ezboard_build_circuit', {
+      parts: [{ ref: 'U1', type: 'attiny85' }, { ref: 'R1', type: 'resistor' }, { ref: 'LED1', type: 'led' }],
+      nets: [{ name: 'D0', pins: ['U1.PB0', 'R1.1'] }, { name: 'L1', pins: ['R1.2', 'LED1.A'] }, { name: 'GND', pins: ['U1.GND', 'LED1.K'] }],
+    });
+    const tinyFw = await client.callTool<{ mcu: { type: string }; markdown: string }>('ezboard_generate_firmware', {
+      project: tinyBuilt.data.project,
+      lang: 'en',
+    });
+    assert.equal(tinyFw.isError, undefined);
+    assert.equal(tinyFw.data.mcu.type, 'attiny85');
+    assert.match(tinyFw.data.markdown, /ATtiny85/);
 
     // 14. error handling on unknown part
     const bad = await client.callTool('ezboard_build_circuit', {

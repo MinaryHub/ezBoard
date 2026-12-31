@@ -2,10 +2,34 @@
 import * as THREE from 'three';
 import type { Part } from '../types';
 import { getDef, type Pad } from './library';
+import { HOLE_D } from './features';
 import { parseLedColor, resistorColorBands } from './pcb3dHelpers';
 import { makeDhtGrilleTexture, makeLabelTexture, makeLdrTexture } from './pcb3dTextures';
 
 export const PCB_THICKNESS = 1.6;
+
+/** 둥근 모서리와 M3 고정 구멍을 포함한 PCB 외곽 2D 셰이프 */
+export function createRoundedBoardShape(bw: number, bh: number, r: number, holes: [number, number][]): THREE.Shape {
+  const hw = bw / 2, hh = bh / 2;
+  const rr = Math.min(r, hw, hh);
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw + rr, -hh);
+  shape.lineTo(hw - rr, -hh);
+  shape.quadraticCurveTo(hw, -hh, hw, -hh + rr);
+  shape.lineTo(hw, hh - rr);
+  shape.quadraticCurveTo(hw, hh, hw - rr, hh);
+  shape.lineTo(-hw + rr, hh);
+  shape.quadraticCurveTo(-hw, hh, -hw, hh - rr);
+  shape.lineTo(-hw, -hh + rr);
+  shape.quadraticCurveTo(-hw, -hh, -hw + rr, -hh);
+
+  for (const [hx, hy] of holes) {
+    const hole = new THREE.Path();
+    hole.absarc(hx - hw, hy - hh, HOLE_D / 2, 0, Math.PI * 2, true);
+    shape.holes.push(hole);
+  }
+  return shape;
+}
 
 /** 씬 리빌드 시 안전하게 해제할 리소스 수집기 */
 export class ResourceBag {
@@ -57,8 +81,8 @@ export interface SharedMaterials {
   polyYellow: THREE.MeshStandardMaterial;
   glassOrange: THREE.MeshStandardMaterial;
   brass: THREE.MeshStandardMaterial;
-  ldrTex: THREE.CanvasTexture;
-  dhtTex: THREE.CanvasTexture;
+  ldrTex: THREE.Texture;
+  dhtTex: THREE.Texture;
 }
 
 export function createSharedMaterials(bag: ResourceBag): SharedMaterials {
@@ -635,26 +659,26 @@ function buildArduinoNano(g: THREE.Group, bag: ResourceBag, M: SharedMaterials, 
   // 파란 아두이노 나노 PCB
   addBox(g, bag, bw, pcbH, bd, M.blueModule, 0, lift + pcbH / 2, 0);
   const topY = lift + pcbH;
-  // 상단(-Z) Mini/USB-C 포트
-  addBox(g, bag, 7.8, 3.8, 9.0, M.metal, 0, topY + 1.9, -bd / 2 + 3.2);
-  addBox(g, bag, 6.4, 2.4, 0.6, M.icBody, 0, topY + 1.9, -bd / 2 - 1.25);
+  // 하단(+Z, VIN/D1 쪽) Mini/USB-C 포트
+  addBox(g, bag, 7.8, 3.8, 9.0, M.metal, 0, topY + 1.9, bd / 2 - 3.2);
+  addBox(g, bag, 6.4, 2.4, 0.6, M.icBody, 0, topY + 1.9, bd / 2 + 1.25);
   // 중앙 45도 회전 ATmega328P TQFP 칩
-  const mcu = addBox(g, bag, 6.8, 1.1, 6.8, M.icBody, 0, topY + 0.55, 2.0);
+  const mcu = addBox(g, bag, 6.8, 1.1, 6.8, M.icBody, 0, topY + 0.55, -2.0);
   mcu.rotation.y = Math.PI / 4;
   // 리셋 버튼
-  addBox(g, bag, 4.0, 1.3, 3.2, M.metal, 0, topY + 0.65, -7.2);
-  addCyl(g, bag, 0.9, 0.9, 0.7, M.whitePlastic, 0, topY + 1.5, -7.2, 14);
-  // 하단 ICSP 2x3 핀 헤더
+  addBox(g, bag, 4.0, 1.3, 3.2, M.metal, 0, topY + 0.65, 7.2);
+  addCyl(g, bag, 0.9, 0.9, 0.7, M.whitePlastic, 0, topY + 1.5, 7.2, 14);
+  // 상단(-Z, D13/D12 쪽) ICSP 2x3 핀 헤더
   for (let r = 0; r < 2; r++) {
     for (let c = 0; c < 3; c++) {
-      addBox(g, bag, 0.6, 5.2, 0.6, M.gold, (c - 1) * 2.54, topY + 2.6, bd / 2 - 3.6 + r * 2.54);
+      addBox(g, bag, 0.6, 5.2, 0.6, M.gold, (c - 1) * 2.54, topY + 2.6, -bd / 2 + 3.6 - r * 2.54);
     }
   }
   // 상태 LED 4개
   const ledColors = ['#22c55e', '#ef4444', '#f59e0b', '#3b82f6'];
   ledColors.forEach((col, i) => {
     const lm = bag.mat(new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.5, roughness: 0.25 }));
-    addBox(g, bag, 1.4, 0.6, 0.9, lm, -3.6 + i * 2.4, topY + 0.3, -11.5);
+    addBox(g, bag, 1.4, 0.6, 0.9, lm, -3.6 + i * 2.4, topY + 0.3, 11.5);
   });
 }
 
@@ -942,7 +966,7 @@ function buildDualRowBoard(
   bag: ResourceBag,
   M: SharedMaterials,
   pads: Pad[],
-  opts: { w: number; h: number; pcbColor: string; label: string; sub?: string; usb?: boolean; heatsink?: boolean },
+  opts: { w: number; h: number; pcbColor: string; label: string; sub?: string; usb?: boolean; usbEnd?: 'top' | 'bottom'; antennaTop?: boolean; heatsink?: boolean },
 ) {
   buildPinHeader(g, bag, M, pads, false);
   const pcbMat = bag.mat(new THREE.MeshStandardMaterial({ color: opts.pcbColor, roughness: 0.4, metalness: 0.06 }));
@@ -950,7 +974,13 @@ function buildDualRowBoard(
   const chipW = Math.min(opts.w * 0.48, 8.5);
   addBox(g, bag, chipW, 1.4, chipW, M.icBody, 0, 6.1, 0);
   if (opts.usb) {
-    addBox(g, bag, 7.6, 2.8, 6.0, M.metal, 0, 6.8, -opts.h / 2 + 2.8);
+    const usbZ = opts.usbEnd === 'bottom' ? opts.h / 2 - 2.8 : -opts.h / 2 + 2.8;
+    addBox(g, bag, 7.6, 2.8, 6.0, M.metal, 0, 6.8, usbZ);
+  }
+  if (opts.antennaTop) {
+    for (let i = 0; i < 3; i++) {
+      addBox(g, bag, 0.85, 0.12, 3.6, M.gold, -3.2 + i * 3.2, 5.46, -opts.h / 2 + 2.2);
+    }
   }
   if (opts.heatsink) {
     const hsMat = bag.mat(new THREE.MeshStandardMaterial({ color: '#3b82f6', roughness: 0.3, metalness: 0.78 }));
@@ -958,7 +988,8 @@ function buildDualRowBoard(
   }
   const tex = bag.tex(makeLabelTexture(opts.sub ? [opts.label, opts.sub] : [opts.label], { bg: opts.pcbColor, fg: '#e5edf7', fontSize: 24, subFontSize: 18 }));
   const lblMat = bag.mat(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45 }));
-  addBox(g, bag, Math.min(opts.w - 3, 12), 0.08, 5.0, lblMat, 0, 5.45, opts.h * 0.25);
+  const lblZ = opts.usbEnd === 'bottom' ? -opts.h * 0.12 : opts.h * 0.25;
+  addBox(g, bag, Math.min(opts.w - 3, 12), 0.08, 5.0, lblMat, 0, 5.45, lblZ);
 }
 
 function buildToggleSwitch(g: THREE.Group, bag: ResourceBag, M: SharedMaterials, pads: Pad[]) {
@@ -1176,9 +1207,9 @@ export function buildPart3D(part: Part, bag: ResourceBag, M: SharedMaterials): T
   } else if (t === 'esp32_devkit') {
     buildEsp32Devkit(g, bag, M, pads);
   } else if (t === 'esp32_s3_mini') {
-    buildDualRowBoard(g, bag, M, pads, { w: 18.2, h: 26.0, pcbColor: '#1f2937', label: 'ESP32-S3', usb: true });
+    buildDualRowBoard(g, bag, M, pads, { w: 18.2, h: 26.0, pcbColor: '#1f2937', label: 'ESP32-S3', usb: true, usbEnd: 'bottom', antennaTop: true });
   } else if (t === 'stm32_bluepill') {
-    buildDualRowBoard(g, bag, M, pads, { w: 22.8, h: 53.4, pcbColor: '#14529a', label: 'STM32', sub: 'F103C8T6', usb: true });
+    buildDualRowBoard(g, bag, M, pads, { w: 22.8, h: 53.4, pcbColor: '#14529a', label: 'STM32', sub: 'F103C8T6', usb: true, usbEnd: 'bottom' });
   } else if (t === 'teensy40') {
     buildDualRowBoard(g, bag, M, pads, { w: 18.0, h: 36.0, pcbColor: '#166534', label: 'TEENSY 4.0', usb: true });
   } else if (t === 'a4988') {

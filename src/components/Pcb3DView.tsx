@@ -7,38 +7,16 @@ import { useStore } from '../store';
 import { useT } from '../i18n';
 import { getDef, partBox } from '../lib/library';
 import { partName } from '../lib/library.i18n';
-import { HOLE_D, mountingHoles } from '../lib/features';
+import { mountingHoles } from '../lib/features';
 import { netConnections } from '../lib/geometry';
 import { SOLDERMASK_THEMES, type SoldermaskThemeId } from '../lib/pcb3dHelpers';
 import { buildBoardTextures } from '../lib/pcb3dTextures';
-import { buildPart3D, createSharedMaterials, PCB_THICKNESS, ResourceBag } from '../lib/pcb3dModels';
+import { buildPart3D, createRoundedBoardShape, createSharedMaterials, PCB_THICKNESS, ResourceBag } from '../lib/pcb3dModels';
 import CanvasHud from './CanvasHud';
 
 type CameraPreset = 'iso' | 'top' | 'bottom';
 
 const THEME_IDS: SoldermaskThemeId[] = ['green', 'black', 'blue', 'red', 'white'];
-
-function createRoundedBoardShape(bw: number, bh: number, r: number, holes: [number, number][]): THREE.Shape {
-  const hw = bw / 2, hh = bh / 2;
-  const rr = Math.min(r, hw, hh);
-  const shape = new THREE.Shape();
-  shape.moveTo(-hw + rr, -hh);
-  shape.lineTo(hw - rr, -hh);
-  shape.quadraticCurveTo(hw, -hh, hw, -hh + rr);
-  shape.lineTo(hw, hh - rr);
-  shape.quadraticCurveTo(hw, hh, hw - rr, hh);
-  shape.lineTo(-hw + rr, hh);
-  shape.quadraticCurveTo(-hw, hh, -hw, hh - rr);
-  shape.lineTo(-hw, -hh + rr);
-  shape.quadraticCurveTo(-hw, -hh, -hw + rr, -hh);
-
-  for (const [hx, hy] of holes) {
-    const hole = new THREE.Path();
-    hole.absarc(hx - hw, hy - hh, HOLE_D / 2, 0, Math.PI * 2, true);
-    shape.holes.push(hole);
-  }
-  return shape;
-}
 
 export default function Pcb3DView() {
   const project = useStore((s) => s.project);
@@ -155,7 +133,8 @@ export default function Pcb3DView() {
         });
       } catch (err) {
         console.error('[ezBoard 3D] WebGL init failed:', err);
-        setWebglError(err instanceof Error ? err.message : 'WebGL unavailable');
+        const msg = err instanceof Error ? err.message : 'WebGL unavailable';
+        queueMicrotask(() => setWebglError(msg));
         return;
       }
     }
@@ -305,7 +284,8 @@ export default function Pcb3DView() {
     renderer.domElement.addEventListener('pointerleave', onPointerLeave);
     renderer.domElement.addEventListener('dblclick', onDblClick);
 
-    moveCameraTo(useStore.getState().realSide === 'bottom' ? 'bottom' : 'iso', true);
+    const initSide = useStore.getState().realSide === 'bottom' ? 'bottom' : 'iso';
+    queueMicrotask(() => moveCameraTo(initSide, true));
 
     let rafId = 0;
     const clock = new THREE.Clock();
@@ -533,7 +513,8 @@ export default function Pcb3DView() {
       selMeshRef.current = selLoop;
     } catch (err) {
       console.error('[ezBoard 3D] Scene build failed:', err);
-      setWebglError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      queueMicrotask(() => setWebglError(msg));
     }
   }, [project, maskTheme, show.top, show.bottom, show.silk, show.ratsnest, lastRoute]);
 

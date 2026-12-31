@@ -243,7 +243,7 @@ export default function ChatPanel({ onOpenSettings, onCircuit }: { onOpenSetting
   );
   const streamHtml = useMemo(
     () => (streamView?.display ? renderMarkdown(streamView.display, { copyLabel: t('chat.copy') }) : ''),
-    [streamView?.display, t],
+    [streamView, t],
   );
 
   const updateInput = useCallback((val: string) => {

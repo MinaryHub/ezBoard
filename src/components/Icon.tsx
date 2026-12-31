@@ -67,6 +67,10 @@ const P: Record<string, string> = {
   pencil: 'M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z',
   arrowDown: 'M12 5v14M6 13l6 6 6-6',
   at: 'M16 12a4 4 0 11-8 0 4 4 0 018 0zm0 0v1.5a2.5 2.5 0 005 0V12a9 9 0 10-5.5 8.3',
+  star: 'M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z',
+  trace: 'M5 19a2 2 0 100-4 2 2 0 000 4zm14-10a2 2 0 100-4 2 2 0 000 4zM6.5 15.5L10 12h4l3.5-3.5',
+  text: 'M5 6V4h14v2M12 4v16M8 20h8',
+  cube: 'M12 2l9 5v10l-9 5-9-5V7l9-5zM12 12l9-5M12 12v10M12 12L3 7',
 };
 
 export type IconName = keyof typeof P;

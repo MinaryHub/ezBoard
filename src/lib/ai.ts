@@ -2,6 +2,7 @@
 // 데스크톱 앱에서는 로그인한 계정(공식 CLI: claude / codex / gemini)으로 부른다.
 import type { AiCircuitSnapshot, AiSettings, ChatMessage, Net, Part, Project, Provider } from '../types';
 import { LIBRARY, librarySummary } from './library';
+import { webFetch } from './meta';
 import { getLang, t } from '../i18n';
 
 export const PROVIDERS: Record<Provider, {
@@ -208,7 +209,7 @@ async function callProvider(
   const wantStream = !!onDelta;
   try {
     if (provider === 'claude') {
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
+      const res = await webFetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -244,7 +245,7 @@ async function callProvider(
     }
 
     if (provider === 'openai') {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      const res = await webFetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
         body: JSON.stringify({
@@ -274,7 +275,7 @@ async function callProvider(
     }
 
     const endpoint = wantStream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${endpoint}`, {
+    const res = await webFetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${endpoint}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
@@ -313,7 +314,7 @@ export async function listModels(provider: Provider, key: string): Promise<strin
   const { signal, cleanup } = withTimeout(undefined, 20_000);
   try {
     if (provider === 'claude') {
-      const res = await fetch('https://api.anthropic.com/v1/models?limit=100', {
+      const res = await webFetch('https://api.anthropic.com/v1/models?limit=100', {
         headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
         signal,
       });
@@ -322,7 +323,7 @@ export async function listModels(provider: Provider, key: string): Promise<strin
       return arr.map((m: { id: string }) => m.id).filter(Boolean);
     }
     if (provider === 'openai') {
-      const res = await fetch('https://api.openai.com/v1/models', { headers: { authorization: `Bearer ${key}` }, signal });
+      const res = await webFetch('https://api.openai.com/v1/models', { headers: { authorization: `Bearer ${key}` }, signal });
       const data = await readJsonSafe(res, 'OpenAI models error');
       const arr = Array.isArray(data.data) ? data.data : [];
       return arr
@@ -331,7 +332,7 @@ export async function listModels(provider: Provider, key: string): Promise<strin
         .sort()
         .reverse();
     }
-    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key }, signal });
+    const res = await webFetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key }, signal });
     const data = await readJsonSafe(res, 'Gemini models error');
     const arr = Array.isArray(data.models) ? data.models : [];
     return arr

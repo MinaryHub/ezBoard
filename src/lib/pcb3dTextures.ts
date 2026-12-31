@@ -4,7 +4,7 @@ import type { Project } from '../types';
 import { getDef, placedPads, resolvePin, rotatePoint, type PlacedPad } from './library';
 import { HOLE_D, HOLE_KEEP, POUR_CLEAR, POUR_EDGE, SPOKE_W, keepoutRects, mountingHoles, pourNet, thermalSpokes } from './features';
 import { VIA_D, VIA_DRILL } from './router';
-import { textStrokes } from './font';
+import { textStrokes, textWidth } from './font';
 import { partPinSilkLabels, refLabelPosForPart } from './gerber';
 import { SOLDERMASK_THEMES, type SoldermaskThemeId } from './pcb3dHelpers';
 
@@ -116,7 +116,7 @@ function buildSideTextures(
   }
   ctx.restore();
 
-  // 2. GND 구리 채우기 (PourLayer와 동일한 절연/열차단 규칙)
+  // 2. GND 구리 채우기 (PourLayer/gerber.ts와 동일한 절연·열차단 규칙)
   if (showCopper && gndNet && bw > POUR_EDGE * 2 && bh > POUR_EDGE * 2) {
     const pourCanvas = document.createElement('canvas');
     pourCanvas.width = cw;
@@ -127,40 +127,46 @@ function buildSideTextures(
     const isGnd = (p: PlacedPad) => padNet.get(`${p.ref}#${p.num}`) === gndNet;
     const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
+    const clearNonGnd = () => {
+      pctx.globalCompositeOperation = 'destination-out';
+      pctx.fillStyle = '#000';
+      pctx.strokeStyle = '#000';
+      pctx.lineCap = 'round';
+      pctx.lineJoin = 'round';
+      for (const p of pads) {
+        if (!isGnd(p)) drawPadShape(pctx, p, POUR_CLEAR);
+      }
+      for (const tr of project.tracks) {
+        if (tr.layer !== side || tr.net === gndNet || tr.points.length < 2) continue;
+        pctx.lineWidth = tr.width + POUR_CLEAR * 2;
+        pctx.beginPath();
+        pctx.moveTo(tr.points[0][0], tr.points[0][1]);
+        for (let i = 1; i < tr.points.length; i++) pctx.lineTo(tr.points[i][0], tr.points[i][1]);
+        pctx.stroke();
+      }
+      for (const v of project.vias) {
+        if (v.net === gndNet) continue;
+        pctx.beginPath();
+        pctx.arc(v.x, v.y, VIA_D / 2 + POUR_CLEAR, 0, Math.PI * 2);
+        pctx.fill();
+      }
+      for (const [hx, hy] of holes) {
+        pctx.beginPath();
+        pctx.arc(hx, hy, HOLE_KEEP, 0, Math.PI * 2);
+        pctx.fill();
+      }
+      for (const k of keepouts) {
+        pctx.fillRect(k.x1, k.y1, k.x2 - k.x1, k.y2 - k.y1);
+      }
+    };
+
     pctx.fillStyle = theme.pour;
     pctx.fillRect(POUR_EDGE, POUR_EDGE, bw - POUR_EDGE * 2, bh - POUR_EDGE * 2);
 
-    // 다른 넷 패드/트랙/비아/나사 구멍/안테나 킵아웃 절연 제거
-    pctx.globalCompositeOperation = 'destination-out';
-    pctx.fillStyle = '#000';
-    pctx.strokeStyle = '#000';
-    pctx.lineCap = 'round';
-    pctx.lineJoin = 'round';
-
+    // 1차 절연 제거: 모든 패드 + 다른 넷 트랙·비아·나사 구멍·안테나 킵아웃
+    clearNonGnd();
     for (const p of pads) {
-      drawPadShape(pctx, p, POUR_CLEAR);
-    }
-    for (const tr of project.tracks) {
-      if (tr.layer !== side || tr.net === gndNet || tr.points.length < 2) continue;
-      pctx.lineWidth = tr.width + POUR_CLEAR * 2;
-      pctx.beginPath();
-      pctx.moveTo(tr.points[0][0], tr.points[0][1]);
-      for (let i = 1; i < tr.points.length; i++) pctx.lineTo(tr.points[i][0], tr.points[i][1]);
-      pctx.stroke();
-    }
-    for (const v of project.vias) {
-      if (v.net === gndNet) continue;
-      pctx.beginPath();
-      pctx.arc(v.x, v.y, VIA_D / 2 + POUR_CLEAR, 0, Math.PI * 2);
-      pctx.fill();
-    }
-    for (const [hx, hy] of holes) {
-      pctx.beginPath();
-      pctx.arc(hx, hy, HOLE_KEEP, 0, Math.PI * 2);
-      pctx.fill();
-    }
-    for (const k of keepouts) {
-      pctx.fillRect(k.x1, k.y1, k.x2 - k.x1, k.y2 - k.y1);
+      if (isGnd(p)) drawPadShape(pctx, p, POUR_CLEAR);
     }
 
     // GND 패드 열 차단(thermal) 다리 복원
@@ -176,6 +182,10 @@ function buildSideTextures(
         pctx.stroke();
       }
     }
+
+    // 열 차단 다리가 인접 다른 넷·킵아웃 절연 영역을 침범하지 않도록 2차 절연 정리
+    clearNonGnd();
+    pctx.globalCompositeOperation = 'source-over';
 
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -236,8 +246,8 @@ function buildSideTextures(
     bctx.fill();
   }
 
-  // 5. 앞면 실크스크린 (외곽선, 참조명, 핀 라벨, 보드 이름)
-  if (side === 'top' && opts.showSilk) {
+  // 5. 앞면·뒷면 실크스크린 (앞면: 외곽선, 참조명, 핀 라벨, 보드 이름 + 커스텀 문구 / 뒷면: 커스텀 문구 좌우 반전)
+  if (opts.showSilk) {
     ctx.strokeStyle = theme.silk;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -253,36 +263,53 @@ function buildSideTextures(
       }
     };
 
-    for (const part of project.parts) {
-      const def = getDef(part.type);
-      if (!def) continue;
-      ctx.lineWidth = 0.16;
-      for (const s of def.footprint.silk) {
-        if (s.kind === 'line') {
-          const [x1, y1] = rotatePoint(s.x1, s.y1, part.rot);
-          const [x2, y2] = rotatePoint(s.x2, s.y2, part.rot);
-          ctx.beginPath();
-          ctx.moveTo(part.x + x1, part.y + y1);
-          ctx.lineTo(part.x + x2, part.y + y2);
-          ctx.stroke();
-        } else {
-          const [cx, cy] = rotatePoint(s.x, s.y, part.rot);
-          ctx.beginPath();
-          ctx.arc(part.x + cx, part.y + cy, s.r, 0, Math.PI * 2);
-          ctx.stroke();
+    if (side === 'top') {
+      for (const part of project.parts) {
+        const def = getDef(part.type);
+        if (!def) continue;
+        ctx.lineWidth = 0.16;
+        for (const s of def.footprint.silk) {
+          if (s.kind === 'line') {
+            const [x1, y1] = rotatePoint(s.x1, s.y1, part.rot);
+            const [x2, y2] = rotatePoint(s.x2, s.y2, part.rot);
+            ctx.beginPath();
+            ctx.moveTo(part.x + x1, part.y + y1);
+            ctx.lineTo(part.x + x2, part.y + y2);
+            ctx.stroke();
+          } else {
+            const [cx, cy] = rotatePoint(s.x, s.y, part.rot);
+            ctx.beginPath();
+            ctx.arc(part.x + cx, part.y + cy, s.r, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        const lp = refLabelPosForPart(part, project.board);
+        drawPolylines(textStrokes(part.ref, lp.x, lp.y, lp.h), 0.16);
+        for (const pl of partPinSilkLabels(part, project.board)) {
+          drawPolylines(textStrokes(pl.text, pl.x, pl.y, pl.h), 0.14);
         }
       }
-      const lp = refLabelPosForPart(part, project.board);
-      drawPolylines(textStrokes(part.ref, lp.x, lp.y, lp.h), 0.16);
-      for (const pl of partPinSilkLabels(part, project.board)) {
-        drawPolylines(textStrokes(pl.text, pl.x, pl.y, pl.h), 0.14);
-      }
+
+      // 보드 좌하단 프로젝트 이름 실크스크린 (gerber.ts와 일치)
+      const cleanName = project.name.replace(/[^A-Za-z0-9 _.\-+/]/g, '').trim().slice(0, 24) || 'EZBOARD';
+      const nh = 1.2;
+      drawPolylines(textStrokes(cleanName, 1.2, bh - nh - 0.8, nh), 0.16);
     }
 
-    // 보드 좌하단 프로젝트 이름 실크스크린 (gerber.ts와 일치)
-    const cleanName = project.name.replace(/[^A-Za-z0-9 _.\-+/]/g, '').trim().slice(0, 24) || 'EZBOARD';
-    const nh = 1.2;
-    drawPolylines(textStrokes(cleanName, 1.2, bh - nh - 0.8, nh), 0.16);
+    // 사용자 커스텀 실크스크린 문구
+    for (const item of project.texts ?? []) {
+      const layer = item.layer === 'bottom' ? 'bottom' : 'top';
+      if (layer !== side) continue;
+      const th = item.size ?? 1.5;
+      const rawStrokes = textStrokes(item.text, item.x, item.y, th);
+      if (side === 'bottom') {
+        const cx = item.x + textWidth(item.text, th) / 2;
+        const mirrored = rawStrokes.map((st) => st.map(([x, y]): [number, number] => [2 * cx - x, y]));
+        drawPolylines(mirrored, Math.max(0.15, th * 0.11));
+      } else {
+        drawPolylines(rawStrokes, Math.max(0.15, th * 0.11));
+      }
+    }
   }
 
   // 6. 패드 (ENIG 금도금 패드 + 드릴 홀)
@@ -380,7 +407,8 @@ export function buildBoardTextures(project: Project, opts: BoardTextureOpts): Bo
 export function makeLabelTexture(
   lines: string[],
   opts: { bg: string; fg: string; width?: number; height?: number; fontSize?: number; subFontSize?: number; border?: string },
-): THREE.CanvasTexture {
+): THREE.Texture {
+  if (typeof document === 'undefined') return new THREE.Texture();
   const w = opts.width ?? 256;
   const h = opts.height ?? 128;
   const canvas = document.createElement('canvas');
@@ -412,7 +440,8 @@ export function makeLabelTexture(
 }
 
 /** 조도 센서(CdS) 상단 구불구불한 감광 패턴 텍스처 */
-export function makeLdrTexture(): THREE.CanvasTexture {
+export function makeLdrTexture(): THREE.Texture {
+  if (typeof document === 'undefined') return new THREE.Texture();
   const s = 256;
   const canvas = document.createElement('canvas');
   canvas.width = s;
@@ -440,7 +469,8 @@ export function makeLdrTexture(): THREE.CanvasTexture {
 }
 
 /** DHT22 앞면 통풍 격자 텍스처 */
-export function makeDhtGrilleTexture(): THREE.CanvasTexture {
+export function makeDhtGrilleTexture(): THREE.Texture {
+  if (typeof document === 'undefined') return new THREE.Texture();
   const w = 256, h = 256;
   const canvas = document.createElement('canvas');
   canvas.width = w;

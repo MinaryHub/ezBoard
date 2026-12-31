@@ -3,7 +3,7 @@ import type { Project } from '../types';
 import { sanitizeProject } from '../store';
 
 const LIB_KEY = 'ezboard.library.v1';
-const MAX_SAVED = 20;
+const MAX_SAVED = 30;
 
 export interface SavedProjectEntry {
   id: string;
@@ -54,6 +54,66 @@ export function deleteProjectFromLibrary(id: string): SavedProjectEntry[] {
   const next = listSavedProjects().filter((e) => e.id !== id);
   writeLibrary(next);
   return next;
+}
+
+/** 로컬 프로젝트 보관함 전체를 백업 JSON 문자열로 내보내기 */
+export function exportLibraryBackup(): string {
+  return JSON.stringify({
+    format: 'ezboard-library-v1',
+    exportedAt: Date.now(),
+    entries: listSavedProjects(),
+  }, null, 2);
+}
+
+/** 백업 JSON (보관함 전체 또는 단일 프로젝트 파일)을 보관함으로 가져오기 */
+export function importLibraryBackup(rawText: string): { imported: number; entries: SavedProjectEntry[] } {
+  const parsed = JSON.parse(rawText) as unknown;
+  if (!parsed || typeof parsed !== 'object') throw new Error('Invalid backup file');
+  const obj = parsed as Record<string, unknown>;
+  const existing = listSavedProjects();
+  const byId = new Map(existing.map((e) => [e.id, e]));
+  const incoming: SavedProjectEntry[] = [];
+  const now = Date.now();
+
+  if (Array.isArray(obj.entries)) {
+    for (let i = 0; i < obj.entries.length; i++) {
+      const item = obj.entries[i] as Record<string, unknown> | null;
+      if (!item || typeof item !== 'object') continue;
+      const clean = sanitizeProject(item.project ?? item);
+      if (!clean) continue;
+      const id = typeof item.id === 'string' && item.id.trim()
+        ? item.id.trim()
+        : `p_${(now + i).toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const updatedAt = Number.isFinite(Number(item.updatedAt)) ? Number(item.updatedAt) : now;
+      incoming.push({
+        id,
+        name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : (clean.name || 'Untitled'),
+        updatedAt,
+        partsCount: clean.parts.length,
+        board: { ...clean.board },
+        project: clean,
+      });
+    }
+  } else {
+    const clean = sanitizeProject(parsed);
+    if (clean) {
+      incoming.push({
+        id: `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        name: clean.name || 'Untitled',
+        updatedAt: now,
+        partsCount: clean.parts.length,
+        board: { ...clean.board },
+        project: clean,
+      });
+    }
+  }
+
+  for (const e of incoming) byId.set(e.id, e);
+  const merged = [...byId.values()]
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    .slice(0, MAX_SAVED);
+  writeLibrary(merged);
+  return { imported: incoming.length, entries: merged };
 }
 
 // ── 서버 없는 URL 해시 공유 (#p=...) ──
@@ -110,6 +170,7 @@ export async function encodeProjectHash(project: Project): Promise<string> {
     pour: project.pour,
     holes: project.holes,
     sch: project.sch,
+    ...(project.texts?.length ? { texts: project.texts } : {}),
   };
   const raw = new TextEncoder().encode(JSON.stringify(compact));
   const compressed = await compressDeflate(raw);

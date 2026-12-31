@@ -200,8 +200,13 @@ function routeOnce(
     const [netName, a, b, width] = jobs[jobIdx];
     const net = netIds.get(netName)!;
     const rad = width > TRACK_W ? Math.max(1, Math.ceil((width - TRACK_W) / (2 * PITCH))) : 0;
+    const needR = (width - TRACK_W) / 2 + 0.05;
+    const inThickHalo = (dx: number, dy: number) =>
+      width <= POWER_W
+        ? Math.abs(dx) + Math.abs(dy) <= rad + (rad > 1 ? 1 : 0)
+        : Math.hypot(dx * PITCH, dy * PITCH) <= needR + PITCH * 0.45;
     const ok1 = (l: number, i: number) => owner[l][i] === FREE || owner[l][i] === net;
-    // 굵은 선은 반경 rad 칸까지 비어 있어야 함
+    // 굵은 선은 반경 rad 칸까지 비어 있어야 함 (1.2mm 이상 굵은 선은 대각선 코너 간격까지 보호)
     const usable = rad === 0
       ? ok1
       : (l: number, i: number) => {
@@ -211,7 +216,7 @@ function routeOnce(
             const ny = y + dy;
             if (ny < 0 || ny >= H) continue;
             for (let dx = -rad; dx <= rad; dx++) {
-              if (Math.abs(dx) + Math.abs(dy) > rad + (rad > 1 ? 1 : 0)) continue;
+              if (!inThickHalo(dx, dy)) continue;
               const nx = x + dx;
               if (nx < 0 || nx >= W) continue;
               if (!ok1(l, ny * W + nx)) return false;
@@ -308,7 +313,7 @@ function routeOnce(
           const ny = gy + dy;
           if (ny < 0 || ny >= H) continue;
           for (let dx = -rad; dx <= rad; dx++) {
-            if (Math.abs(dx) + Math.abs(dy) > rad + (rad > 1 ? 1 : 0)) continue;
+            if (!inThickHalo(dx, dy)) continue;
             const nx = gx + dx;
             if (nx < 0 || nx >= W) continue;
             const ni = ny * W + nx;
@@ -399,7 +404,7 @@ function miterCorners(
   return out;
 }
 
-function simplify(pts: [number, number][]): [number, number][] {
+export function simplify(pts: [number, number][]): [number, number][] {
   const out: [number, number][] = [];
   for (const p of pts) {
     const last = out[out.length - 1];

@@ -12,13 +12,13 @@ import Icon, { type IconName } from './components/Icon';
 import { AboutDialog, UpdateDialog } from './components/HelpDialogs';
 import { autoCheck, type UpdateInfo } from './lib/update';
 import { initAutoUpdate, useAutoUpdate } from './lib/autoupdate';
-import { APP_VERSION, DISCUSSIONS_URL, newIssueUrl, openExternal } from './lib/meta';
+import { APP_VERSION, DISCUSSIONS_URL, newIssueUrl, openExternal, shareBaseUrl } from './lib/meta';
 import { runDrc } from './lib/drc';
 import { autoRoute } from './lib/router';
 import { decodeProjectHash, encodeProjectHash } from './lib/projects';
-import { saveFile } from './lib/platform';
-import { exportCanvasPng, exportCanvasSvg, exportWebGlCanvasPng } from './lib/exportImage';
-import { renderPcbSvg } from './lib/renderSvg';
+import { isNative, saveFile } from './lib/platform';
+import { exportCanvasPng, exportCanvasSvg, exportMarkupPng, exportWebGlCanvasPng } from './lib/exportImage';
+import { renderPcbSvg, renderSchematicSvg } from './lib/renderSvg';
 import { useLang, useT, type TKey } from './i18n';
 
 const Pcb3DView = lazy(() => import('./components/Pcb3DView'));
@@ -133,6 +133,20 @@ export default function App() {
 
   useEffect(() => { document.documentElement.dataset.appearance = appearance; }, [appearance]);
 
+  // 안드로이드 하드웨어 뒤로가기 처리: 모달 → 팝오버 → 활성 도구 → 모바일 창 순서로 닫기
+  useEffect(() => {
+    window.__ezboardBack = () => {
+      if (dialog) { setDialog(null); return true; }
+      if (settingsOpen) { setSettingsOpen(false); return true; }
+      if (libraryOpen) { setLibraryOpen(false); return true; }
+      if (helpOpen || keysOpen) { setHelpOpen(false); setKeysOpen(false); return true; }
+      if (useStore.getState().tool !== 'select') { useStore.getState().setTool('select'); return true; }
+      if (window.innerWidth <= 920 && pane !== 'chat') { setPane('chat'); return true; }
+      return false;
+    };
+    return () => { delete window.__ezboardBack; };
+  }, [dialog, settingsOpen, libraryOpen, helpOpen, keysOpen, pane]);
+
   const issues = useMemo(() => runDrc(project), [project, lang]); // eslint-disable-line react-hooks/exhaustive-deps
   const status = useMemo(() => {
     const placeOk = project.parts.length > 0 && !issues.some((i) => i.code === 'overlap' || i.code === 'offboard');
@@ -175,17 +189,28 @@ export default function App() {
       if (is3d) {
         if (fmt === 'png') {
           const canvas = document.querySelector<HTMLCanvasElement>('.stage .canvas-wrap canvas');
-          if (!canvas) return;
-          await exportWebGlCanvasPng(canvas, fileName);
+          const visible = canvas && canvas.getBoundingClientRect().width >= 10;
+          if (visible) {
+            await exportWebGlCanvasPng(canvas, fileName);
+          } else {
+            const markup = renderPcbSvg(project, { mode: 'real', side: realSide });
+            await exportMarkupPng(markup, fileName, '#161b18');
+          }
         } else {
           const markup = renderPcbSvg(project, { mode: 'real', side: realSide });
           await saveFile(new Blob([markup], { type: 'image/svg+xml;charset=utf-8' }), fileName);
         }
       } else {
         const svg = document.querySelector<SVGSVGElement>('.stage .canvas-wrap svg');
-        if (!svg) return;
-        if (fmt === 'png') await exportCanvasPng(svg, fileName, bg);
-        else await exportCanvasSvg(svg, fileName, bg);
+        const visible = svg && svg.getBoundingClientRect().width >= 10;
+        if (visible) {
+          if (fmt === 'png') await exportCanvasPng(svg, fileName, bg);
+          else await exportCanvasSvg(svg, fileName, bg);
+        } else {
+          const markup = stage === 'sch' ? renderSchematicSvg(project) : renderPcbSvg(project, { mode: 'edit' });
+          if (fmt === 'png') await exportMarkupPng(markup, fileName, stage === 'sch' ? '#11161d' : '#0b1412');
+          else await saveFile(new Blob([markup], { type: 'image/svg+xml;charset=utf-8' }), fileName);
+        }
       }
       st.notify(t('toast.imgSaved', { name: fileName }));
     } catch (e) {
@@ -335,9 +360,19 @@ export default function App() {
           disabled={!project.parts.length}
           onClick={async () => {
             try {
-              const hash = await encodeProjectHash(useStore.getState().project);
-              const base = window.location.href.split('#')[0];
-              await navigator.clipboard.writeText(`${base}${hash}`);
+              const cur = useStore.getState().project;
+              const hash = await encodeProjectHash(cur);
+              const url = `${shareBaseUrl()}${hash}`;
+              if (isNative) {
+                const { Share } = await import('@capacitor/share');
+                try {
+                  await Share.share({ title: cur.name, url });
+                } catch (err) {
+                  if (!/cancel/i.test((err as Error).message)) throw err;
+                }
+                return;
+              }
+              await navigator.clipboard.writeText(url);
               st.notify(t('toast.shareCopied'));
             } catch (e) {
               st.notify(t('toast.saveFail', { msg: (e as Error).message }));
@@ -397,7 +432,7 @@ export default function App() {
         </button>
         <button className="ghost" onClick={() => setLang(lang === 'ko' ? 'en' : 'ko')} data-tip={t('tip.lang')} aria-label={t('tip.lang')}><Icon name="globe" size={15} /><span className="lbl">{lang === 'ko' ? 'EN' : '한국어'}</span></button>
         <button className="ghost" onClick={() => setSettingsOpen(true)} data-tip={t('tip.settings')} aria-label={t('tip.settings')}><Icon name="settings" size={15} /></button>
-        <input ref={fileRef} type="file" accept=".json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) openFile(f); e.target.value = ''; }} />
+        <input ref={fileRef} type="file" accept=".json,application/json,text/plain" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) openFile(f); e.target.value = ''; }} />
       </header>
 
       {/* ── 리본: 작업 단계 탭 + 도구 묶음 ── */}
@@ -441,6 +476,7 @@ export default function App() {
                 <div className="rgroup-items">
                   {R({ icon: 'place', label: 'rb.autoPlace', tip: 'tip.autoPlace', disabled: !project.parts.length, onClick: () => { st.runAutoPlace(); st.notify(t('toast.placed')); } })}
                   {R({ icon: 'route', label: 'rb.autoRoute', tip: 'tip.autoRoute', disabled: !project.nets.length, onClick: runRoute, primary: !status.route && project.nets.length > 0 })}
+                  {!realView && R({ icon: 'trace', label: 'rb.trace', tip: 'tip.trace', engaged: tool === 'trace', onClick: st.toggleTraceTool })}
                   {R({ icon: 'clear', label: 'rb.clear', tip: 'tip.clearRoutes', disabled: !project.tracks.length, onClick: st.clearRoutes })}
                   {!realView && R({ icon: 'ruler', label: 'rb.ruler', tip: 'tip.ruler', engaged: tool === 'ruler', onClick: st.toggleRuler })}
                 </div>
@@ -578,6 +614,8 @@ export default function App() {
               <div className="keys-pop-title">{t('keys.title')}</div>
               <div className="keys-grid">
                 <kbd>R</kbd><span>{t('keys.rotate')}</span>
+                <kbd>W</kbd><span>{t('keys.trace')}</span>
+                <kbd>V</kbd><span>{t('keys.traceLayer')}</span>
                 <kbd>M</kbd><span>{t('keys.ruler')}</span>
                 <kbd>Shift+Drag</kbd><span>{t('keys.multi')}</span>
                 <kbd>Ctrl+D</kbd><span>{t('keys.duplicate')}</span>

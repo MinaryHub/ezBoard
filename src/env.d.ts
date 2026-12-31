@@ -44,4 +44,6 @@ interface AutoUpdateState {
 
 interface Window {
   ezboard?: EzboardBridge;
+  __ezboardBack?: () => boolean;
+  CapacitorWebFetch?: typeof fetch;
 }

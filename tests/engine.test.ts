@@ -1175,6 +1175,334 @@ test('AI chat usability: stripStreamingCircuitBlock, rich renderMarkdown tables/
   useStore.getState().clearChat();
 });
 
+// ── v1.13 버그 수정 & 기능 개선 통합 검증 ──
+import { compactMessagesForStorage } from '../src/store';
+import { buildBom } from '../src/lib/gerber';
+import { buildBoardStl } from '../src/lib/exportStl';
+import { exportLibraryBackup, importLibraryBackup } from '../src/lib/projects';
+import { matchesPartQuery } from '../src/lib/partSearch';
+import { shareBaseUrl, WEB_APP_URL, webFetch } from '../src/lib/meta';
+import JSZip from 'jszip';
+
+test('v1.13 DRC: seg7, led_bar10, optocoupler, opto_triac require current limiter and recognize max7219/hc595/pcf8574', () => {
+  const noLimit = (parts: AiCircuit['parts'], nets: AiCircuit['nets']) => {
+    const { project } = buildFromCircuit(blank(), { parts, nets });
+    return runDrc(project).some((i) => i.code === 'ledNoR');
+  };
+
+  assert.equal(
+    noLimit(
+      [{ ref: 'J1', type: 'power_in' }, { ref: 'DS1', type: 'seg7' }],
+      [{ name: '5V', pins: ['J1.+', 'DS1.A'] }, { name: 'GND', pins: ['J1.-', 'DS1.COM'] }],
+    ),
+    true,
+    'seg7 without resistor should trigger ledNoR',
+  );
+  assert.equal(
+    noLimit(
+      [{ ref: 'J1', type: 'power_in' }, { ref: 'DS1', type: 'led_bar10' }],
+      [{ name: '5V', pins: ['J1.+', 'DS1.A1'] }, { name: 'GND', pins: ['J1.-', 'DS1.K1'] }],
+    ),
+    true,
+    'led_bar10 without resistor should trigger ledNoR',
+  );
+  assert.equal(
+    noLimit(
+      [{ ref: 'J1', type: 'power_in' }, { ref: 'U1', type: 'optocoupler' }],
+      [{ name: '5V', pins: ['J1.+', 'U1.A'] }, { name: 'GND', pins: ['J1.-', 'U1.K'] }],
+    ),
+    true,
+    'optocoupler LED without resistor should trigger ledNoR',
+  );
+  assert.equal(
+    noLimit(
+      [{ ref: 'J1', type: 'power_in' }, { ref: 'U1', type: 'opto_triac' }],
+      [{ name: '5V', pins: ['J1.+', 'U1.A'] }, { name: 'GND', pins: ['J1.-', 'U1.K'] }],
+    ),
+    true,
+    'opto_triac LED without resistor should trigger ledNoR',
+  );
+  // max7219 / hc595 / pcf8574 / resistor 가 연결되면 ledNoR 경고 해제
+  assert.equal(
+    noLimit(
+      [{ ref: 'U1', type: 'max7219' }, { ref: 'DS1', type: 'seg7' }],
+      [{ name: 'SEGA', pins: ['U1.SEGA', 'DS1.A'] }, { name: 'DIG0', pins: ['U1.DIG0', 'DS1.COM'] }],
+    ),
+    false,
+    'seg7 driven by max7219 should not trigger ledNoR',
+  );
+  assert.equal(
+    noLimit(
+      [{ ref: 'J1', type: 'power_in' }, { ref: 'R1', type: 'resistor' }, { ref: 'U1', type: 'optocoupler' }],
+      [{ name: '5V', pins: ['J1.+', 'R1.1'] }, { name: 'OPTO_A', pins: ['R1.2', 'U1.A'] }, { name: 'GND', pins: ['J1.-', 'U1.K'] }],
+    ),
+    false,
+    'optocoupler with resistor should not trigger ledNoR',
+  );
+});
+
+test('v1.13 router: thick 1.5mm and 2.0mm custom traces route with zero DRC clearance errors', () => {
+  const circuit: AiCircuit = {
+    name: 'Thick Trace Clearance Test',
+    parts: [
+      { ref: 'J1', type: 'dc_jack', value: '12V' },
+      { ref: 'F1', type: 'polyfuse', value: '2A' },
+      { ref: 'U1', type: 'buck_mod', value: '5V 3A' },
+      { ref: 'J2', type: 'terminal2', value: 'OUT' },
+      { ref: 'R1', type: 'resistor', value: '1kΩ' },
+      { ref: 'LED1', type: 'led', value: '녹색' },
+    ],
+    nets: [
+      { name: 'VIN', pins: ['J1.VIN', 'F1.1'], width: 2.0 },
+      { name: 'VIN_F', pins: ['F1.2', 'U1.IN+'], width: 1.5 },
+      { name: '5V', pins: ['U1.OUT+', 'J2.1', 'R1.1'], width: 1.5 },
+      { name: 'LED_A', pins: ['R1.2', 'LED1.A'], width: 0.4 },
+      { name: 'GND', pins: ['J1.GND', 'U1.IN-', 'U1.OUT-', 'J2.2', 'LED1.K'], width: 2.0 },
+    ],
+  };
+  const { project, route } = buildFromCircuit(blank({ pour: true }), circuit);
+  assert.equal(route.failed.length, 0, `failed: ${JSON.stringify(route.failed)}`);
+  assert.deepEqual(clearanceViolations(project), [], 'expected 0 clearance violations with 1.5mm/2.0mm traces');
+  assert.equal(runDrc(project).filter((i) => i.code === 'clearance').length, 0);
+});
+
+test('v1.13 sanitizeProject & chat storage compaction guard against malformed JSON and quota overflow', () => {
+  const dirty = {
+    name: 'Dirty Import',
+    board: { width: 60, height: 45 },
+    parts: [{ ref: 'R1', type: 'resistor', value: '1k', x: 10, y: 10, rot: 90 }],
+    nets: [{ name: 'N1', pins: ['R1.1'] }],
+    tracks: [
+      { net: 'N1', layer: 'top', width: 0.5, points: [[1, 2], [3, 4]] },
+      { net: '', layer: 'top', width: 0.5, points: [[1, 2], [3, 4]] },
+      { net: 'N1', layer: 'invalid', width: 0.5, points: [[1, 2], [3, 4]] },
+      { net: 'N1', layer: 'top', width: 'NaN', points: [[1, 2], [3, 4]] },
+      { net: 'N1', layer: 'top', width: 0.5, points: [[1, 2]] },
+      null,
+    ],
+    vias: [
+      { net: 'N1', x: 5, y: 6 },
+      { net: '', x: 5, y: 6 },
+      { net: 'N1', x: Number.NaN, y: 6 },
+    ],
+    sch: {
+      R1: { x: 2, y: 3, rot: 95 },
+      BAD: { x: 'oops', y: 3, rot: 0 },
+    },
+    texts: [
+      { id: 't1', text: 'REV 1.0', x: 4, y: 5, size: 1.5, layer: 'top' },
+      { id: 't2', text: '   ', x: 4, y: 5 },
+      { id: 't3', text: 'BACK', x: 10, y: 12, size: 99, layer: 'bottom' },
+    ],
+  };
+  const clean = sanitizeProject(dirty);
+  assert.ok(clean);
+  assert.equal(clean.tracks.length, 1);
+  assert.equal(clean.vias.length, 1);
+  assert.deepEqual(clean.sch, { R1: { x: 2, y: 3, rot: 90 } });
+  assert.equal(clean.texts?.length, 2);
+  assert.equal(clean.texts?.[1].size, 6);
+  assert.equal(clean.texts?.[1].layer, 'bottom');
+
+  // compactMessagesForStorage: 최근 60개만 유지 + 최근 10개 스냅샷만 보존
+  const msgs = Array.from({ length: 80 }, (_, i) => ({
+    role: 'assistant' as const,
+    content: `msg ${i}`,
+    circuitApplied: true,
+    circuit: EXAMPLES[0].circuit,
+  }));
+  const compacted = compactMessagesForStorage(msgs, 60, 10);
+  assert.equal(compacted.length, 60);
+  assert.equal(compacted.filter((m) => !!m.circuit).length, 10);
+  assert.ok(compacted[compacted.length - 1].circuit, 'most recent circuit snapshot must remain');
+  assert.equal(compacted[0].circuit, undefined, 'older snapshots should be pruned');
+});
+
+test('v1.13 store actions: renameNet, manual trace/delete, silkscreen texts, fitBoardToParts, hash & library backup', async () => {
+  const { project } = buildFromCircuit(blank({ pour: true }), EXAMPLES[0].circuit);
+  const st = useStore.getState();
+  st.loadProject(project);
+
+  // 1. renameNet preserves tracks/vias and rejects duplicates
+  const origNet = useStore.getState().project.nets[0].name;
+  const origTrackCount = useStore.getState().project.tracks.filter((tr) => tr.net === origNet).length;
+  assert.ok(origTrackCount > 0);
+  const otherNet = useStore.getState().project.nets[1]?.name;
+  if (otherNet) {
+    assert.equal(useStore.getState().renameNet(origNet, otherNet), false, 'duplicate net name must be rejected');
+  }
+  assert.equal(useStore.getState().renameNet(origNet, 'RENAMED_SIG'), true);
+  assert.equal(useStore.getState().project.tracks.filter((tr) => tr.net === 'RENAMED_SIG').length, origTrackCount);
+
+  // 2. addManualRoute & deleteTrackAt
+  const beforeTracks = useStore.getState().project.tracks.length;
+  useStore.getState().addManualRoute(
+    [{ net: 'RENAMED_SIG', layer: 'bottom', width: 0.4, points: [[2, 2], [6, 6]] }],
+    [{ net: 'RENAMED_SIG', x: 6, y: 6 }],
+  );
+  assert.equal(useStore.getState().project.tracks.length, beforeTracks + 1);
+  useStore.getState().deleteTrackAt(useStore.getState().project.tracks.length - 1);
+  assert.equal(useStore.getState().project.tracks.length, beforeTracks);
+
+  // 3. Silkscreen texts + fitBoardToParts shift
+  useStore.getState().addSilkText('REV1.0', 'top', 1.5);
+  useStore.getState().addSilkText('BOTTOM_MARK', 'bottom', 2.2);
+  const addedTexts = useStore.getState().project.texts ?? [];
+  assert.equal(addedTexts.length, 2);
+  useStore.getState().updateSilkText(addedTexts[0].id, { x: 10, y: 12 });
+  const beforePartX = useStore.getState().project.parts[0].x;
+  useStore.getState().fitBoardToParts();
+  const dx = useStore.getState().project.parts[0].x - beforePartX;
+  const shiftedText = useStore.getState().project.texts?.find((t) => t.id === addedTexts[0].id);
+  assert.ok(shiftedText && Math.abs(shiftedText.x - (10 + dx)) < 0.01, 'fitBoardToParts should shift custom silkscreen texts');
+
+  // 4. Share hash preserves custom silkscreen texts
+  const hash = await encodeProjectHash(useStore.getState().project);
+  const decoded = await decodeProjectHash(hash);
+  assert.ok(decoded && decoded.texts?.length === 2, 'share hash should preserve custom silkscreen texts');
+
+  // 5. deleteSilkText
+  useStore.getState().deleteSilkText(addedTexts[1].id);
+  assert.equal(useStore.getState().project.texts?.length, 1);
+
+  // 6. Library backup export/import round-trip (Node localStorage shim)
+  const mem = new Map<string, string>();
+  const origStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => { mem.set(k, v); },
+      removeItem: (k: string) => { mem.delete(k); },
+    },
+  });
+  try {
+    const singleBackup = JSON.stringify(useStore.getState().project);
+    const res1 = importLibraryBackup(singleBackup);
+    assert.equal(res1.imported, 1);
+    const fullJson = exportLibraryBackup();
+    mem.clear();
+    const res2 = importLibraryBackup(fullJson);
+    assert.equal(res2.imported, 1);
+    assert.equal(res2.entries[0].project.texts?.length, 1);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origStorage });
+  }
+});
+
+test('v1.13 exporters: bottom silkscreen Gerber, KiCad gr_text, BOM CSV formula guard, gerber_upload.zip, and binary STL', async () => {
+  const { project } = buildFromCircuit(blank({ pour: true, holes: true }), EXAMPLES[0].circuit);
+  const withExtras: Project = {
+    ...project,
+    parts: project.parts.map((p, idx) => (idx === 0 ? { ...p, value: '=CMD|1+1' } : idx === 1 ? { ...p, value: '+5V_IN' } : p)),
+    texts: [
+      { id: 't1', text: 'TOP_VER', x: 5, y: 5, size: 1.5, layer: 'top' },
+      { id: 't2', text: 'BOT_VER', x: 8, y: 12, size: 2.0, layer: 'bottom' },
+    ],
+  };
+
+  // 1. Gerber includes bottom silkscreen file
+  const gerbers = buildGerbers(withExtras);
+  assert.ok(gerbers['ezboard-F_Silkscreen.gto'].includes('Legend,Top'));
+  assert.ok(gerbers['ezboard-B_Silkscreen.gbo']?.includes('Legend,Bot'), 'expected ezboard-B_Silkscreen.gbo for bottom custom text');
+
+  // 2. KiCad emits gr_text on F.SilkS & B.SilkS (justify mirror) with balanced parens
+  const kicad = exportKicadPcb(withExtras);
+  assert.match(kicad, /\(gr_text "TOP_VER"[\s\S]*?\(layer "F\.SilkS"\)/);
+  assert.match(kicad, /\(gr_text "BOT_VER"[\s\S]*?\(layer "B\.SilkS"\)[\s\S]*?\(justify mirror\)/);
+  let depth = 0, inStr = false;
+  for (let i = 0; i < kicad.length; i++) {
+    const ch = kicad[i];
+    if (ch === '"' && kicad[i - 1] !== '\\') inStr = !inStr;
+    else if (!inStr && ch === '(') depth++;
+    else if (!inStr && ch === ')') depth--;
+  }
+  assert.equal(depth, 0);
+
+  // 3. BOM CSV escapes formula prefixes (=, +, -, @)
+  const bom = buildBom(withExtras);
+  assert.ok(bom.includes('" =CMD|1+1"'), 'expected leading space before = formula in BOM CSV');
+  assert.ok(bom.includes('" +5V_IN"'), 'expected leading space before + formula in BOM CSV');
+
+  // 4. All-in-one ZIP includes ready-to-upload gerber_upload.zip
+  const zipBlob = await buildZip(withExtras);
+  const loadedZip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+  assert.ok(loadedZip.file('gerber_upload.zip'), 'expected gerber_upload.zip inside full order ZIP');
+  assert.ok(loadedZip.file('gerber/ezboard-B_Silkscreen.gbo'));
+
+  // 5. Binary STL (1:1 mm, Z-up) builds cleanly in headless Node
+  const stl = buildBoardStl(withExtras);
+  assert.ok(stl.byteLength > 84);
+  const dv = new DataView(stl.buffer, stl.byteOffset, stl.byteLength);
+  const triCount = dv.getUint32(80, true);
+  assert.ok(triCount > 100, `expected >100 STL triangles, got ${triCount}`);
+  assert.equal(stl.byteLength, 84 + triCount * 50, 'binary STL byte size must equal 84 + 50 * triCount');
+});
+
+test('v1.13 firmware: attiny85/atmega328p detection, unique PIN_* identifiers, ws2812 & analogRead support', () => {
+  const { project: tinyProj } = buildFromCircuit(blank(), {
+    parts: [
+      { ref: 'U1', type: 'attiny85' },
+      { ref: 'R1', type: 'resistor' },
+      { ref: 'LED1', type: 'led' },
+      { ref: 'RV1', type: 'potentiometer' },
+      { ref: 'J1', type: 'ws2812_hdr' },
+    ],
+    nets: [
+      { name: '5V', pins: ['U1.VCC', 'RV1.1', 'J1.5V'] },
+      { name: 'GND', pins: ['U1.GND', 'LED1.K', 'RV1.3', 'J1.GND'] },
+      { name: 'LED+', pins: ['U1.PB0', 'R1.1'] },
+      { name: 'LED_R', pins: ['R1.2', 'LED1.A'] },
+      { name: 'LED-', pins: ['U1.PB1', 'J1.DIN'] },
+      { name: 'POT_W', pins: ['U1.PB2', 'RV1.W'] },
+    ],
+  });
+  const mcu = detectMcu(tinyProj);
+  assert.equal(mcu?.type, 'attiny85');
+  const pins = analyzeMcuPins(tinyProj, mcu!);
+  assert.ok(pins.some((p) => p.role === 'neopixel'));
+  assert.ok(pins.some((p) => p.role === 'analog_in'));
+  const tinyFw = generateStarterFirmware(tinyProj, 'en');
+  const constMatches = [...tinyFw.matchAll(/const int (PIN_[A-Z0-9_]+)\s*=/g)].map((m) => m[1]);
+  assert.ok(constMatches.length >= 3, `expected >=3 PIN_* declarations, got ${JSON.stringify(constMatches)}`);
+  assert.equal(new Set(constMatches).size, constMatches.length, `expected unique PIN_* names, got ${JSON.stringify(constMatches)}`);
+  assert.equal(tinyFw.includes('Serial.begin'), false, 'ATtiny85 has no hardware Serial');
+
+  const { project: megaProj } = buildFromCircuit(blank(), {
+    parts: [
+      { ref: 'U1', type: 'atmega328p' },
+      { ref: 'R1', type: 'resistor' },
+      { ref: 'LED1', type: 'led' },
+      { ref: 'RV1', type: 'potentiometer' },
+    ],
+    nets: [
+      { name: '5V', pins: ['U1.VCC', 'RV1.1'] },
+      { name: 'D2', pins: ['U1.PD2', 'R1.1'] },
+      { name: 'L1', pins: ['R1.2', 'LED1.A'] },
+      { name: 'POT_IN', pins: ['U1.PC0', 'RV1.W'] },
+      { name: 'GND', pins: ['U1.GND', 'LED1.K', 'RV1.3'] },
+    ],
+  });
+  assert.equal(detectMcu(megaProj)?.type, 'atmega328p');
+  const megaFw = generateStarterFirmware(megaProj, 'ko');
+  assert.ok(megaFw.includes('ATmega328P'));
+  assert.ok(megaFw.includes('analogRead('), 'expected analogRead in ATmega328P starter firmware');
+});
+
+test('v1.13 partSearch Korean synonyms & meta shareBaseUrl/webFetch', () => {
+  assert.equal(matchesPartQuery(LIBRARY.capacitor, '콘덴서'), true);
+  assert.equal(matchesPartQuery(LIBRARY.capacitor_pol, '전해 콘덴서'), true);
+  assert.equal(matchesPartQuery(LIBRARY.ws2812_hdr, '네오픽셀'), true);
+  assert.equal(matchesPartQuery(LIBRARY.hcsr04, '초음파'), true);
+  assert.equal(matchesPartQuery(LIBRARY.dht22, '온습도'), true);
+  assert.equal(matchesPartQuery(LIBRARY.potentiometer, '가변저항'), true);
+  assert.equal(matchesPartQuery(LIBRARY.resistor, '초음파'), false);
+
+  assert.equal(shareBaseUrl(), WEB_APP_URL);
+  assert.equal(typeof webFetch, 'function');
+});
+
+
 
 
 

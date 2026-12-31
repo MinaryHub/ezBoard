@@ -637,7 +637,7 @@ export function librarySummary(): string {
   return defs
     .map((d) => {
       const pins = [...new Set(d.footprint.pads.map((p) => p.pin))].join(', ');
-      return `- ${d.type}: ${d.name} (기본값 ${d.defaultValue}) — 핀: ${pins}`;
+      return `- ${d.type}: ${d.name} (${d.defaultValue}) — pins: ${pins}`;
     })
     .join('\n');
 }
